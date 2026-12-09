@@ -39,11 +39,29 @@
 ```
 
 `src/app.js` 是编排层：决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试），
-持有「关闭状态」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
+持有「正序还是倒序」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
 
-**只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片。
+**只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片
+（展开的卡片 + 收起后的胶囊，两个节点常驻，靠 `display` 切换）。
 页面原有的节点一律不增、不删、不改属性 —— 早期版本会往选集标题里插一个百分比徽标，
 结果是偶尔干扰选集点击，现在已经整段移除。
+
+### 指针事件的两层约定
+
+```
+#bcp-host   pointer-events:none   ← 透明区域，绝不拦截点击
+  ├─ .card  pointer-events:auto   ← 点卡片就是点卡片
+  └─ .pill  pointer-events:auto   ← 收起后的入口
+```
+
+卡片还会在 `pointerdown / mousedown / click / dblclick / contextmenu` 上 `stopPropagation()`：
+它是 `position:fixed` 浮在推荐列表上的一块独立元素，但事件不认「谁在上面」，会一路冒到
+`document`，被 B 站挂在页面上的委托监听接住 —— 表现就是「点一下卡片，页面跳到推荐视频」。
+截住冒泡即可，完全不需要理解 B 站自己的逻辑。
+
+早期版本为了不挡选集条目，把 `.card` 设成 `pointer-events:none`（点哪里都穿透）。
+那是以「卡片不能用」换「选集能点」，方向反了：选集能不能点应该靠**落点避让**解决，
+卡片自身必须是一个正常的、能吃鼠标的元素。
 
 ## 3. 模块职责
 
@@ -52,13 +70,13 @@
 | `core/util.js` | clamp、补零、安全转数字、localStorage 读写 | — |
 | `core/duration.js` | `"04:15" → 255`、`255 → "04:15"`、百分比格式化 | util |
 | `core/site.js` | **站点适配层**：唯一认识 B 站的地方（类名、状态字段、夜间模式都在这里），对外只输出通用结构 | util, duration |
-| `core/collect.js` | 采集编排：数据优先级 + 缓存 | site |
-| `core/progress.js` | 进度计算（累计时长口径） | util, site |
-| `core/placement.js` | 浮层落点：卡片与选集面板相交时算出新位置（纯几何） | — |
+| `core/collect.js` | 采集编排：数据优先级 + 缓存；`obstacles()` 给出带权重的避让目标（选集面板 / 播放器） | site |
+| `core/progress.js` | 进度计算（累计时长口径，支持倒序合集） | util, site |
+| `core/placement.js` | 浮层落点：在候选位置里挑「压到东西最少」的一个（纯几何） | — |
 | `ui/styles.js` | 卡片的 CSS 与 HTML 模板（全静态字符串） | — |
 | `ui/presenter.js` | 把 stats 转成界面文案（可单测） | util, duration |
-| `ui/card.js` | 悬浮卡片：Shadow DOM、拖动、位置持久化、避让选集面板 | styles, util, placement |
-| `app.js` | 编排：状态、主循环、模块装配 | 以上全部 |
+| `ui/card.js` | 悬浮卡片：Shadow DOM、展开 / 收起、拖动、位置持久化、落点避让、事件隔离 | styles, util, placement |
+| `app.js` | 编排：状态、主循环、模块装配、正序/倒序的选择记忆 | 以上全部 |
 
 ## 4. 计算口径（核心约定）
 
@@ -71,6 +89,22 @@
   `duration` 差超过 3 秒，按比例换算，避免长视频累积出几分钟误差。
 - 「剩余时长」是还没看的**内容时长**；「预计还需 / 按 1.5x 预计」= 剩余时长 ÷ `playbackRate`，
   是你实际要坐在屏幕前的时间。不给「几点看完」那种时刻——暂停、拖动、改倍速都会让它立刻失效。
+
+### 倒序合集
+
+模型的 `episodes` 数组是**页面给的顺序**，`currentIndex` 是数组下标。有些合集的列表是
+「最新在最前」，数组本身就是倒着排的，这时下标 0 其实是最新一集 —— 直接按 `i < index`
+累加，会把后面所有集的时长都算进「已看」，第 1 集就显示 90%+。
+
+所以 `model.reversed = true` 时，计算层先换算成「时间顺序上的位置」：
+
+```js
+index = reversed ? count - 1 - raw : raw;      // raw = 数组下标
+// 累加时同样把数组下标翻过来：position = reversed ? count - 1 - i : i
+```
+
+`stats.index` 始终是**时间顺序**上的位置，展示层直接用，不需要知道正序倒序。
+顺序按合集记在 `bcp.order`（`{ "season:900001": 1 }`，最多留 40 条），默认正序。
 
 ## 5. 页面结构依赖
 
@@ -103,7 +137,7 @@ window.__INITIAL_STATE__ = {
 命中任意一套即可工作。所有选择器、状态字段名、夜间模式类名都只出现在 `site.js` ——
 **B 站改版时只需要改这一个文件**，`collect / progress / card / presenter` 一行都不用动。
 
-## 6. 三个关键设计决定
+## 6. 几个关键设计决定
 
 ### 6.1 为什么不直接读 `window.__INITIAL_STATE__`
 
@@ -134,6 +168,19 @@ document.documentElement.setAttribute('data-bcp', '1');
 
 扩展的隔离世界与页面共享同一棵 DOM，所以这个标记两边都看得见：先跑的占坑，后跑的直接退出。
 
+### 6.4 落点是怎么选的
+
+`placement.place(box, obstacles, viewport)` 只做几何运算：
+
+1. 当前位置和所有障碍物都不相交 → 返回 `null`，原地不动（尊重用户拖到的地方，也避免抖动）；
+2. 否则生成候选：**四个角**（右下优先）+ 每个障碍物的**上下左右外侧**，全部夹在视口内；
+3. 每个候选算「代价 = 重叠面积 × 权重」，取最小；只有严格小于当前位置的代价才真的移动。
+
+权重让取舍可以表达：`OBSTACLE_WEIGHT = { panel: 4, player: 1 }` —— 选集列表必须能点，
+播放器只是不该被挡；两者都避不开时（1366×768 下展开的卡片确实没有空位），宁可压播放器一角。
+
+代价函数是纯几何的，所以 `tests/placement.test.js` 用真实量测的矩形跑，不需要 DOM。
+
 ## 7. SPA 处理
 
 B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.href`：
@@ -147,9 +194,10 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 | --- | --- | --- |
 | 纯函数 | `tests/duration.test.js` | 时长/百分比的边界值 |
 | 采集 | `tests/collect.test.js` | 状态解析（含 `undefined` 兜底）、合集/多P、缺失时长降级、DOM 兜底 |
-| 计算 | `tests/progress.test.js` | 首集、跳集、无 video、时长换算、越界、播完 |
+| 计算 | `tests/progress.test.js` | 首集、跳集、无 video、时长换算、越界、播完、倒序合集 |
 | 文案 | `tests/presenter.test.js` | 小数位、倍速标注、1x 隐藏「预计还需」、越界夹取 |
-| 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**，断言界面上真正显示的字符串 |
+| 落点 | `tests/placement.test.js` | 干净不动、压面板挪开、胶囊避让、面板优先于播放器、不越视口 |
+| 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**：数字文案、默认收起/展开/收起、点击不冒泡、正序倒序切换与记忆 |
 
 测试页面由 `tests/support/page.js` 现场生成，不提交真实页面 HTML
 （体积大，且是人家的页面内容）。结构对应关系见上文第 5 节。

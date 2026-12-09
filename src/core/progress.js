@@ -6,6 +6,10 @@
  *
  * 它是「我站在整个合集的哪个位置」，不是「我实际完整看过多少」。
  * 所以直接点第 100 集，进度会一次跳到前面那些集的累计时长。
+ *
+ * 倒序合集：有些合集的列表是「最新的排在前面」，数据数组本身也是倒着排的。
+ * 这种情况下 model.reversed = true，按数组反过来的时间顺序算 ——
+ * 否则第 1 集会被当成最后一集，进度直接跳到 90% 以上。
  */
 (function (BCP) {
   'use strict';
@@ -28,33 +32,40 @@
       watchedInCurrent: 0,
       rate: 1,
       index: 0,
-      count: 0
+      count: 0,
+      reversed: false
     };
   }
 
   /**
-   * @param {{episodes: Array<{duration:number}>, currentIndex:number}} model
-   * @returns 进度快照
+   * @param {{episodes: Array<{duration:number}>, currentIndex:number, reversed?:boolean}} model
+   * @returns 进度快照（index 是「时间顺序」上的位置，不是数组下标）
    */
   function compute(model) {
     if (!model || !model.episodes || !model.episodes.length) return emptyStats();
 
     var episodes = model.episodes;
-    var index = clamp(model.currentIndex, 0, episodes.length - 1);
+    var count = episodes.length;
+    var reversed = !!model.reversed;
+
+    // raw = 数组下标（DOM / 接口给的位置）；index = 时间顺序上的位置
+    var raw = clamp(model.currentIndex, 0, count - 1);
+    var index = reversed ? count - 1 - raw : raw;
 
     var total = 0;
     var before = 0;
-    for (var i = 0; i < episodes.length; i++) {
+    for (var i = 0; i < count; i++) {
       var duration = num(episodes[i].duration);
       total += duration;
-      if (i < index) before += duration;
+      var position = reversed ? count - 1 - i : i;
+      if (position < index) before += duration;
     }
 
     // 播放位置由站点适配层给一个通用快照，这里不碰 DOM，也不认识 B 站的播放器结构
     var media = site.readPlayback();
     var played = media ? media.currentTime : 0;
     var mediaDuration = media && media.duration ? media.duration : 0;
-    var currentDuration = num(episodes[index] && episodes[index].duration) || mediaDuration || 0;
+    var currentDuration = num(episodes[raw] && episodes[raw].duration) || mediaDuration || 0;
 
     var watchedInCurrent = played;
     if (currentDuration > 0) {
@@ -76,7 +87,8 @@
       watchedInCurrent: watchedInCurrent,
       rate: media ? media.rate : 1,
       index: index,
-      count: episodes.length
+      count: count,
+      reversed: reversed
     };
   }
 

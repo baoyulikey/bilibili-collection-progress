@@ -61,7 +61,11 @@
       /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
       showNeed: !isFullSpeed,
       /** 1x 时把倍速写进标签，免得用户以为算错 */
-      needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计'
+      needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
+
+      /** 合集顺序按钮：显示当前口径，点一下切换 */
+      reversed: !!stats.reversed,
+      orderText: stats.reversed ? '倒序' : '正序'
     };
   }
 

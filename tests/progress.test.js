@@ -101,3 +101,37 @@ test('compute：模型为空时返回全零快照，不抛错', () => {
   assert.equal(stats.count, 0);
   assert.equal(stats.rate, 1);
 });
+
+/* ---------------- 倒序合集 ---------------- */
+
+test('compute：倒序合集里数组最后一个才是第 1 集，进度从 0 开始', () => {
+  const { bcp } = setup({ duration: 170, currentTime: 85, playbackRate: 1 });
+  // 数组是倒着排的（最新在最前），当前播的是数组第 6 个 = 时间上的第 1 集
+  const stats = bcp.progress.compute({ ...model(5), reversed: true });
+
+  assert.equal(stats.reversed, true);
+  assert.equal(stats.index, 0, '显示的集数要按时间顺序');
+  assert.equal(stats.watchedInCurrent, 85);
+  assert.equal(stats.watched, 85, '前面没有别的集了');
+  assert.equal(Number(stats.percent.toFixed(1)), 6.8);
+  assert.equal(stats.remain, 1250 - 85);
+});
+
+test('compute：倒序合集中间的集，前面那些集按时间顺序累加', () => {
+  const { bcp } = setup({ duration: 195, currentTime: 65 });
+  const stats = bcp.progress.compute({ ...model(2), reversed: true });
+
+  // 数组下标 2（195s）在倒序里是第 4 集，前面是 170 + 180 + 240 = 590
+  assert.equal(stats.index, 3);
+  assert.equal(stats.watched, 590 + 65);
+  assert.equal(stats.currentDuration, 195);
+});
+
+test('compute：倒序的最后一集（数组第一个）看完是 100%', () => {
+  const { bcp } = setup({ duration: 255, currentTime: 255 });
+  const stats = bcp.progress.compute({ ...model(0), reversed: true });
+
+  assert.equal(stats.index, 5);
+  assert.equal(stats.percent, 100);
+  assert.equal(stats.remain, 0);
+});

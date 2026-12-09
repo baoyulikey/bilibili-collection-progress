@@ -76,3 +76,12 @@ test('toViewModel：越界百分比被夹到 0~100', () => {
   assert.equal(vm.fillWidth, '100.00%');
   assert.equal(vm.percentText, '100.0%');
 });
+
+test('toViewModel：正序 / 倒序按钮文案跟着口径走', () => {
+  assert.equal(presenter.toViewModel(stats).orderText, '正序');
+  assert.equal(presenter.toViewModel(stats).reversed, false);
+
+  const reversed = presenter.toViewModel({ ...stats, reversed: true });
+  assert.equal(reversed.orderText, '倒序');
+  assert.equal(reversed.reversed, true);
+});

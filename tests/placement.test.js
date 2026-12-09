@@ -1,5 +1,5 @@
 /**
- * 浮层落点：卡片压在选集面板上时要挪开，否则用户点选集点不动。
+ * 浮层落点：卡片不能压住选集列表，也不能压住播放器。
  * 这里只测几何，不碰 DOM。
  */
 'use strict';
@@ -11,59 +11,93 @@ const { loadBCP } = require('./support/load');
 
 const { placement } = loadBCP();
 
-// 1366×768 的真实量测数据：卡片 252×248 停在右下角，选集面板在 x 932~1282、y 327~666
-const VIEWPORT_1366 = { width: 1366, height: 768 };
-const PANEL_1366 = { left: 932, top: 327, right: 1282, bottom: 666 };
+// 1366×768 的真实量测数据
+const VIEWPORT = { width: 1366, height: 768 };
+const CARD = { width: 252, height: 200 };
+const PILL = { width: 80, height: 26 };
 
-test('avoid：没有相交就不动', () => {
-  const box = { left: 30, top: 30, width: 252, height: 248 };
-  assert.equal(placement.avoid(box, PANEL_1366, VIEWPORT_1366), null);
+const PANEL = { left: 932, top: 327, right: 1282, bottom: 666, weight: 4 };
+const PLAYER = { left: 0, top: 64, right: 1366, bottom: 704, weight: 1 };
+
+const rectOf = (box) => ({
+  left: box.left,
+  top: box.top,
+  right: box.left + box.width,
+  bottom: box.top + box.height
 });
 
-test('avoid：压在面板上时挪到面板左侧，竖直与面板顶部对齐', () => {
-  const box = { left: 1094, top: 500, width: 252, height: 248 };
-  const next = placement.avoid(box, PANEL_1366, VIEWPORT_1366);
+const overlapsAny = (box, obstacles) =>
+  obstacles.some((o) => placement.overlaps(rectOf(box), o));
+
+test('place：没有障碍物时不动', () => {
+  const box = { left: 30, top: 30, width: CARD.width, height: CARD.height };
+  assert.equal(placement.place(box, [], VIEWPORT), null);
+  assert.equal(placement.place(box, null, VIEWPORT), null);
+});
+
+test('place：当前位置本来就干净时不动（避免每个 tick 微调）', () => {
+  const box = { left: 40, top: 240, width: CARD.width, height: CARD.height };
+  assert.equal(placement.place(box, [PANEL], VIEWPORT), null);
+
+  const clean = { left: 1278, top: 734, width: PILL.width, height: PILL.height };
+  assert.equal(placement.place(clean, [PLAYER, PANEL], VIEWPORT), null);
+});
+
+test('place：压在选集列表上时挪开，且挪完真的不相交', () => {
+  // 默认右下角落点，正好压在面板上
+  const box = { left: 1106, top: 560, width: CARD.width, height: CARD.height };
+  const next = placement.place(box, [PANEL], VIEWPORT);
 
   assert.ok(next, '应当返回新落点');
-  assert.equal(next.left, PANEL_1366.left - box.width - placement.EDGE);
-  assert.equal(next.top, PANEL_1366.top);
-
-  // 挪完必须真的不再相交
-  const rect = { left: next.left, top: next.top, right: next.left + box.width, bottom: next.top + box.height };
-  assert.equal(placement.overlaps(rect, PANEL_1366), false);
+  assert.equal(overlapsAny({ ...next, ...CARD }, [PANEL]), false);
+  // 面板左侧是最自然的候选
+  assert.ok(next.left + CARD.width <= PANEL.left, `left=${next.left}`);
 });
 
-test('avoid：左边放不下就退到面板上方', () => {
-  // 面板几乎贴左边缘，左侧没有 252px 的余地
-  const panel = { left: 60, top: 300, right: 400, bottom: 600 };
-  const box = { left: 100, top: 420, width: 252, height: 248 };
-  const next = placement.avoid(box, panel, VIEWPORT_1366);
+test('place：收起后的胶囊也不会压在面板右下角', () => {
+  const tallPanel = { left: 932, top: 327, right: 1282, bottom: 760, weight: 4 };
+  const box = { left: 1366 - PILL.width - 8, top: 768 - PILL.height - 8, ...PILL };
+
+  const next = placement.place(box, [tallPanel], VIEWPORT);
+  assert.ok(next);
+  assert.equal(overlapsAny({ ...next, ...PILL }, [tallPanel]), false);
+});
+
+test('place：宁可压到播放器一点，也不压选集列表', () => {
+  const box = { left: 1106, top: 560, width: CARD.width, height: CARD.height };
+  const next = placement.place(box, [PLAYER, PANEL], VIEWPORT);
 
   assert.ok(next);
-  assert.ok(next.top + box.height <= panel.top, `top=${next.top} 应在面板上方`);
-  const rect = { left: next.left, top: next.top, right: next.left + box.width, bottom: next.top + box.height };
-  assert.equal(placement.overlaps(rect, panel), false);
+  assert.equal(overlapsAny({ ...next, ...CARD }, [PANEL]), false, '选集列表必须能点');
 });
 
-test('avoid：结果不会跑出视口', () => {
-  const box = { left: 1000, top: 600, width: 252, height: 248 };
-  const next = placement.avoid(box, PANEL_1366, VIEWPORT_1366);
+test('place：结果不会跑出视口', () => {
+  const box = { left: 1094, top: 500, width: CARD.width, height: CARD.height };
+  const next = placement.place(box, [PANEL, PLAYER], VIEWPORT);
 
   assert.ok(next);
-  assert.ok(next.left >= 0 && next.left + box.width <= VIEWPORT_1366.width, `left=${next.left}`);
-  assert.ok(next.top >= 0 && next.top + box.height <= VIEWPORT_1366.height, `top=${next.top}`);
+  assert.ok(next.left >= 0 && next.left + CARD.width <= VIEWPORT.width, `left=${next.left}`);
+  assert.ok(next.top >= 0 && next.top + CARD.height <= VIEWPORT.height, `top=${next.top}`);
 });
 
-test('avoid：尺寸为 0（还没布局）时不做任何事', () => {
-  const box = { left: 1094, top: 500, width: 0, height: 0 };
-  assert.equal(placement.avoid(box, PANEL_1366, VIEWPORT_1366), null);
-  assert.equal(placement.avoid(null, PANEL_1366, VIEWPORT_1366), null);
-  assert.equal(placement.avoid({ left: 0, top: 0, width: 252, height: 248 }, null, VIEWPORT_1366), null);
+test('place：窗口比卡片还小时不报错', () => {
+  const tiny = { width: 200, height: 120 };
+  const box = { left: 0, top: 0, width: CARD.width, height: CARD.height };
+  const next = placement.place(box, [{ left: 0, top: 0, right: 200, bottom: 120, weight: 4 }], tiny);
+
+  assert.ok(next === null || (next.left >= 0 && next.top >= 0));
 });
 
-test('overlaps：贴边不算相交（避免 0.5px 抖动导致来回挪）', () => {
+test('place：尺寸为 0（还没布局）时不做任何事', () => {
+  assert.equal(placement.place({ left: 0, top: 0, width: 0, height: 0 }, [PANEL], VIEWPORT), null);
+  assert.equal(placement.place(null, [PANEL], VIEWPORT), null);
+});
+
+test('intersectArea / overlaps：贴边不算相交', () => {
   const a = { left: 0, top: 0, right: 100, bottom: 100 };
   const b = { left: 100, top: 0, right: 200, bottom: 100 };
   assert.equal(placement.overlaps(a, b), false);
+  assert.equal(placement.intersectArea(a, b), 0);
   assert.equal(placement.overlaps(a, { left: 90, top: 0, right: 200, bottom: 100 }), true);
+  assert.equal(placement.intersectArea(a, { left: 90, top: 50, right: 200, bottom: 200 }), 500);
 });

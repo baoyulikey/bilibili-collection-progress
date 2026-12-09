@@ -31,6 +31,37 @@
     stateCache = undefined;
   }
 
+  /**
+   * 卡片要避开的东西，带权重（数字越大越不能压）。
+   * 选集列表必须能点，播放器不能被挡住，所以列表的权重高于播放器。
+   */
+  var OBSTACLE_WEIGHT = { panel: 4, player: 1 };
+
+  /**
+   * @returns {Array<{left:number,top:number,right:number,bottom:number,weight:number}>}
+   */
+  function obstacles() {
+    var list = [];
+
+    var panel = site.panelRect();
+    if (panel) {
+      list.push({
+        left: panel.left, top: panel.top, right: panel.right, bottom: panel.bottom,
+        weight: OBSTACLE_WEIGHT.panel
+      });
+    }
+
+    var player = site.playerRect();
+    if (player) {
+      list.push({
+        left: player.left, top: player.top, right: player.right, bottom: player.bottom,
+        weight: OBSTACLE_WEIGHT.player
+      });
+    }
+
+    return list;
+  }
+
   /** 状态优先，DOM 兜底。@returns 通用模型或 null */
   function resolve() {
     try {
@@ -45,7 +76,9 @@
   BCP.collect = {
     resolve: resolve,
     invalidate: invalidate,
-    /** 转发：选集面板矩形（卡片避让用），拿不到返回 null */
+    /** 卡片避让用的障碍物列表（选集面板 + 播放器），拿不到就是空数组 */
+    obstacles: obstacles,
+    /** 转发：选集面板矩形，拿不到返回 null */
     panelRect: site.panelRect
   };
 })(__BCP__);

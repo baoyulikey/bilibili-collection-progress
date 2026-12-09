@@ -4,7 +4,7 @@
  * 设计上这里只做三件事：
  *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）
  *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染
- *   3. 维护「关闭状态」「夜间模式」这类跨模块的小状态
+ *   3. 维护「合集是正序还是倒序」「夜间模式」这类跨模块的小状态
  */
 (function (BCP) {
   'use strict';
@@ -16,7 +16,7 @@
   var presenter = BCP.presenter;
   var cardFactory = BCP.card;
 
-  var STORAGE_KEYS = { hidden: 'bcp.hidden', position: 'bcp.pos' };
+  var STORAGE_KEYS = { position: 'bcp.pos', order: 'bcp.order' };
   var DOM_IDS = { host: 'bcp-host' };
 
   var TICK_INTERVAL = 800;        // 主循环间隔（ms）
@@ -25,14 +25,16 @@
   var RETRY_EVERY = 8;
   var THEME_CHECK_EVERY = 6;      // 每 6 个 tick 才重新判断夜间模式，省性能
   var MISS_HIDE_TICKS = 10;       // 连续这么多个 tick 拿不到数据，就把卡片藏起来
+  var ORDER_MEMORY = 40;          // 最多记住多少个合集的正序/倒序选择
 
   var model = null;
   var ticks = 0;
   var missTicks = 0;
   var lastHref = location.href;
   var darkState = null;
-  var hidden = util.readStorage(STORAGE_KEYS.hidden) === '1';
   var timer = null;
+
+  /* ---------------- 位置 / 顺序的持久化 ---------------- */
 
   var positionStore = {
     load: function () {
@@ -49,25 +51,53 @@
     }
   };
 
+  /**
+   * 正序 / 倒序是按「合集」记的（key = season:xxx / pages:xxx）。
+   * 用户只要在真碰到倒序合集时点一次，之后这个合集都记得住；
+   * 别的合集不受影响，默认仍是正序。
+   */
+  function readOrderMap() {
+    try {
+      var parsed = JSON.parse(util.readStorage(STORAGE_KEYS.order) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  var orderMap = readOrderMap();
+
+  function isReversed(key) {
+    return !!key && orderMap[key] === 1;
+  }
+
+  function rememberOrder(key, reversed) {
+    if (!key) return;
+
+    if (reversed) orderMap[key] = 1;
+    else delete orderMap[key];
+
+    // localStorage 不是无限的：只留最近的若干个合集
+    var keys = Object.keys(orderMap);
+    for (var i = 0; i < keys.length - ORDER_MEMORY; i++) delete orderMap[keys[i]];
+
+    util.writeStorage(STORAGE_KEYS.order, JSON.stringify(orderMap));
+  }
+
+  /** 正序 ⇄ 倒序：只影响「谁排在前面」，不影响任何一集的时长 */
+  function toggleOrder() {
+    if (!model) return;
+    model.reversed = !model.reversed;
+    rememberOrder(model.key, model.reversed);
+    paint();
+  }
+
   var card = cardFactory.create({
     hostId: DOM_IDS.host,
     positionStore: positionStore,
-    obstacleRect: collect.panelRect,
-    onClose: function () { setHidden(true); },
-    onRestore: function () { setHidden(false); }
+    obstacles: collect.obstacles,
+    onOrder: toggleOrder
   });
-
-  /* ---------------- 状态 ---------------- */
-
-  function setHidden(next) {
-    hidden = !!next;
-    util.writeStorage(STORAGE_KEYS.hidden, hidden ? '1' : '0');
-    card.setHidden(hidden);
-    if (!hidden) {
-      card.mount();
-      paint();
-    }
-  }
 
   /* ---------------- 取数据 ---------------- */
 
@@ -80,10 +110,11 @@
       model.episodes.length === next.episodes.length;
     if (unchanged) return;
 
+    next.reversed = isReversed(next.key);
     model = next;
     missTicks = 0;
+
     card.mount();
-    card.setHidden(hidden);
     card.setVisible(true);
     paint();
   }
@@ -142,8 +173,6 @@
   }
 
   function start() {
-    card.setHidden(hidden);
-
     timer = setInterval(function () {
       try { tick(); } catch (e) { /* 绝不打断页面 */ }
     }, TICK_INTERVAL);
@@ -163,7 +192,6 @@
   BCP.app = {
     start: start,
     stop: stop,
-    buildModel: buildModel,
-    setHidden: setHidden
+    buildModel: buildModel
   };
 })(__BCP__);

@@ -70,6 +70,8 @@
     maxTitleLength: 80,
     minPanelWidth: 80,     // 小于这个尺寸的容器不算「展开着的面板」
     minPanelHeight: 40,
+    minPlayerWidth: 240,   // 小于这个尺寸的不算主播放器（预览窗、广告位）
+    minPlayerHeight: 120,
     darkLuminance: 0.45    // 背景亮度低于这个值当夜间模式
   };
 
@@ -347,6 +349,27 @@
   }
 
   /**
+   * 主播放器在视口里的矩形（卡片避让用）。
+   * 拿不到、或者小得不像主播放器（预览窗 / 广告位）时返回 null。
+   *
+   * @returns {{left:number, top:number, right:number, bottom:number}|null}
+   */
+  function playerRect() {
+    try {
+      var el = document.querySelector(PLAYER_SELECTOR);
+      if (!el) return null;
+
+      var rect = el.getBoundingClientRect();
+      if (rect.width < LIMITS.minPlayerWidth || rect.height < LIMITS.minPlayerHeight) return null;
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight) return null;
+
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
    * 当前播放位置快照。
    * 页面里可能有预览、弹窗、广告等其它 <video>，优先取主播放器里的那个。
    *
@@ -422,6 +445,7 @@
     fromState: fromState,
     fromDom: fromDom,
     panelRect: panelRect,
+    playerRect: playerRect,
     readPlayback: readPlayback,
     detectDark: detectDark
   };

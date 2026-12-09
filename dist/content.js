@@ -1,7 +1,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.5.0
+ * 版本 1.6.0
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -199,6 +199,8 @@
       maxTitleLength: 80,
       minPanelWidth: 80,     // 小于这个尺寸的容器不算「展开着的面板」
       minPanelHeight: 40,
+      minPlayerWidth: 240,   // 小于这个尺寸的不算主播放器（预览窗、广告位）
+      minPlayerHeight: 120,
       darkLuminance: 0.45    // 背景亮度低于这个值当夜间模式
     };
   
@@ -476,6 +478,27 @@
     }
   
     /**
+     * 主播放器在视口里的矩形（卡片避让用）。
+     * 拿不到、或者小得不像主播放器（预览窗 / 广告位）时返回 null。
+     *
+     * @returns {{left:number, top:number, right:number, bottom:number}|null}
+     */
+    function playerRect() {
+      try {
+        var el = document.querySelector(PLAYER_SELECTOR);
+        if (!el) return null;
+  
+        var rect = el.getBoundingClientRect();
+        if (rect.width < LIMITS.minPlayerWidth || rect.height < LIMITS.minPlayerHeight) return null;
+        if (rect.bottom <= 0 || rect.top >= window.innerHeight) return null;
+  
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+      } catch (e) {
+        return null;
+      }
+    }
+  
+    /**
      * 当前播放位置快照。
      * 页面里可能有预览、弹窗、广告等其它 <video>，优先取主播放器里的那个。
      *
@@ -551,6 +574,7 @@
       fromState: fromState,
       fromDom: fromDom,
       panelRect: panelRect,
+      playerRect: playerRect,
       readPlayback: readPlayback,
       detectDark: detectDark
     };
@@ -590,6 +614,37 @@
       stateCache = undefined;
     }
   
+    /**
+     * 卡片要避开的东西，带权重（数字越大越不能压）。
+     * 选集列表必须能点，播放器不能被挡住，所以列表的权重高于播放器。
+     */
+    var OBSTACLE_WEIGHT = { panel: 4, player: 1 };
+  
+    /**
+     * @returns {Array<{left:number,top:number,right:number,bottom:number,weight:number}>}
+     */
+    function obstacles() {
+      var list = [];
+  
+      var panel = site.panelRect();
+      if (panel) {
+        list.push({
+          left: panel.left, top: panel.top, right: panel.right, bottom: panel.bottom,
+          weight: OBSTACLE_WEIGHT.panel
+        });
+      }
+  
+      var player = site.playerRect();
+      if (player) {
+        list.push({
+          left: player.left, top: player.top, right: player.right, bottom: player.bottom,
+          weight: OBSTACLE_WEIGHT.player
+        });
+      }
+  
+      return list;
+    }
+  
     /** 状态优先，DOM 兜底。@returns 通用模型或 null */
     function resolve() {
       try {
@@ -604,7 +659,9 @@
     BCP.collect = {
       resolve: resolve,
       invalidate: invalidate,
-      /** 转发：选集面板矩形（卡片避让用），拿不到返回 null */
+      /** 卡片避让用的障碍物列表（选集面板 + 播放器），拿不到就是空数组 */
+      obstacles: obstacles,
+      /** 转发：选集面板矩形，拿不到返回 null */
       panelRect: site.panelRect
     };
   })(__BCP__);
@@ -618,6 +675,10 @@
    *
    * 它是「我站在整个合集的哪个位置」，不是「我实际完整看过多少」。
    * 所以直接点第 100 集，进度会一次跳到前面那些集的累计时长。
+   *
+   * 倒序合集：有些合集的列表是「最新的排在前面」，数据数组本身也是倒着排的。
+   * 这种情况下 model.reversed = true，按数组反过来的时间顺序算 ——
+   * 否则第 1 集会被当成最后一集，进度直接跳到 90% 以上。
    */
   (function (BCP) {
     'use strict';
@@ -640,33 +701,40 @@
         watchedInCurrent: 0,
         rate: 1,
         index: 0,
-        count: 0
+        count: 0,
+        reversed: false
       };
     }
   
     /**
-     * @param {{episodes: Array<{duration:number}>, currentIndex:number}} model
-     * @returns 进度快照
+     * @param {{episodes: Array<{duration:number}>, currentIndex:number, reversed?:boolean}} model
+     * @returns 进度快照（index 是「时间顺序」上的位置，不是数组下标）
      */
     function compute(model) {
       if (!model || !model.episodes || !model.episodes.length) return emptyStats();
   
       var episodes = model.episodes;
-      var index = clamp(model.currentIndex, 0, episodes.length - 1);
+      var count = episodes.length;
+      var reversed = !!model.reversed;
+  
+      // raw = 数组下标（DOM / 接口给的位置）；index = 时间顺序上的位置
+      var raw = clamp(model.currentIndex, 0, count - 1);
+      var index = reversed ? count - 1 - raw : raw;
   
       var total = 0;
       var before = 0;
-      for (var i = 0; i < episodes.length; i++) {
+      for (var i = 0; i < count; i++) {
         var duration = num(episodes[i].duration);
         total += duration;
-        if (i < index) before += duration;
+        var position = reversed ? count - 1 - i : i;
+        if (position < index) before += duration;
       }
   
       // 播放位置由站点适配层给一个通用快照，这里不碰 DOM，也不认识 B 站的播放器结构
       var media = site.readPlayback();
       var played = media ? media.currentTime : 0;
       var mediaDuration = media && media.duration ? media.duration : 0;
-      var currentDuration = num(episodes[index] && episodes[index].duration) || mediaDuration || 0;
+      var currentDuration = num(episodes[raw] && episodes[raw].duration) || mediaDuration || 0;
   
       var watchedInCurrent = played;
       if (currentDuration > 0) {
@@ -688,7 +756,8 @@
         watchedInCurrent: watchedInCurrent,
         rate: media ? media.rate : 1,
         index: index,
-        count: episodes.length
+        count: count,
+        reversed: reversed
       };
     }
   
@@ -702,9 +771,13 @@
   /**
    * 浮层落点计算（纯函数，不碰 DOM）。
    *
-   * 卡片默认停在右下角，但 B 站的选集面板也在右下角 —— 窗口一窄，卡片就正好压在
-   * 选集列表上，点条目点不动（1366×768 下 6 集能盖住 4 集）。所以每次定位前先算一下：
-   * 如果和面板相交，就挪到面板左侧（竖直方向对齐面板顶部），其次面板上方 / 右侧 / 下方。
+   * 两条硬规则：
+   *   1. 不能压在「选集列表」上 —— 那是必须能点的入口，盖住就等于点不动；
+   *   2. 不能压在「播放器」上 —— 挡住视频本身比什么都难受。
+   *
+   * 做法：先看当前位置是否已经「干净」（和所有障碍物都不相交），干净就原地不动；
+   * 脏了才在若干候选落点里挑代价最小的一个。
+   * 代价 = 重叠面积 × 权重，权重用来表达「宁可压到播放器一点，也别压住选集列表」这种取舍。
    *
    * 只做几何运算，方便单测；实际读写样式在 ui/card.js。
    */
@@ -728,46 +801,107 @@
       return max < min ? min : Math.min(Math.max(value, min), max);
     }
   
+    /** 两块矩形相交的面积（不相交为 0） */
+    function intersectArea(a, b) {
+      var w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      var h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (w <= 0 || h <= 0) return 0;
+      return w * h;
+    }
+  
+    /** 障碍物权重：选集列表比播放器更不能压（见文件头说明） */
+    function weightOf(obstacle) {
+      var w = Number(obstacle && obstacle.weight);
+      return w > 0 ? w : 1;
+    }
+  
+    function isValidObstacle(obstacle) {
+      return !!obstacle && obstacle.right > obstacle.left && obstacle.bottom > obstacle.top;
+    }
+  
+    /** 某个落点与所有障碍物的「重叠代价」，0 表示完全没压到 */
+    function costOf(rect, obstacles) {
+      var cost = 0;
+      for (var i = 0; i < obstacles.length; i++) {
+        var area = intersectArea(rect, obstacles[i]);
+        if (area > 0) cost += area * weightOf(obstacles[i]);
+      }
+      return cost;
+    }
+  
     /**
-     * 算出避让后的落点。
-     *
-     * @param {{left:number, top:number, width:number, height:number}} box      卡片当前盒子
-     * @param {{left:number, top:number, right:number, bottom:number}} obstacle 要避开的东西（选集面板）
-     * @param {{width:number, height:number}} viewport                         视口尺寸
-     * @returns {{left:number, top:number}|null} 需要移动时返回新落点；不用动返回 null
+     * 候选落点：四个角 + 每个障碍物的上下左右外侧。
+     * 顺序即偏好顺序（代价相同时取靠前的），所以右下角永远排第一 ——
+     * 那是用户最习惯、也最不碍事的位置。
      */
-    function avoid(box, obstacle, viewport) {
-      if (!box || !obstacle || !viewport) return null;
-      if (!(box.width > 0) || !(box.height > 0)) return null;
-      if (!(obstacle.right > obstacle.left) || !(obstacle.bottom > obstacle.top)) return null;
+    function buildCandidates(box, obstacles, viewport) {
+      var maxLeft = Math.max(EDGE, viewport.width - box.width - EDGE);
+      var maxTop = Math.max(EDGE, viewport.height - box.height - EDGE);
   
-      if (!overlaps(toEdges(box.left, box.top, box.width, box.height), obstacle)) return null;
-  
-      var maxLeft = viewport.width - box.width - EDGE;
-      var maxTop = viewport.height - box.height - EDGE;
-  
-      // 候选位置按「对用户最自然」排序：优先紧挨着选集面板的左边，
-      // 这样进度卡片和选集列表在同一视觉区域，视线不用来回跑。
-      var candidates = [
-        { left: obstacle.left - box.width - EDGE, top: obstacle.top },
-        { left: box.left, top: obstacle.top - box.height - EDGE },
-        { left: obstacle.right + EDGE, top: obstacle.top },
-        { left: box.left, top: obstacle.bottom + EDGE }
+      var list = [
+        { left: maxLeft, top: maxTop },   // 右下（默认）
+        { left: EDGE, top: maxTop },      // 左下
+        { left: maxLeft, top: EDGE },     // 右上
+        { left: EDGE, top: EDGE }         // 左上
       ];
   
+      for (var i = 0; i < obstacles.length; i++) {
+        var o = obstacles[i];
+        list.push({ left: o.right + EDGE, top: clampWithin(o.top, EDGE, maxTop) });
+        list.push({ left: o.left - box.width - EDGE, top: clampWithin(o.top, EDGE, maxTop) });
+        list.push({ left: clampWithin(o.right - box.width, EDGE, maxLeft), top: o.top - box.height - EDGE });
+        list.push({ left: clampWithin(o.right - box.width, EDGE, maxLeft), top: o.bottom + EDGE });
+      }
+  
+      return list.map(function (item) {
+        return {
+          left: clampWithin(item.left, EDGE, maxLeft),
+          top: clampWithin(item.top, EDGE, maxTop)
+        };
+      });
+    }
+  
+    /**
+     * 算出需要移动到哪。
+     *
+     * @param {{left:number, top:number, width:number, height:number}} box  卡片当前盒子
+     * @param {Array<{left:number,top:number,right:number,bottom:number,weight?:number}>} obstacles 要避开的东西
+     * @param {{width:number, height:number}} viewport                    视口尺寸
+     * @returns {{left:number, top:number}|null} 需要移动时返回新落点；保持不动返回 null
+     */
+    function place(box, obstacles, viewport) {
+      if (!box || !viewport) return null;
+      if (!(box.width > 0) || !(box.height > 0)) return null;
+  
+      var list = (obstacles || []).filter(isValidObstacle);
+      if (!list.length) return null;
+  
+      var current = toEdges(box.left, box.top, box.width, box.height);
+      var currentCost = costOf(current, list);
+      if (currentCost === 0) return null;    // 已经干净：尊重用户当前（或默认）的位置
+  
+      var candidates = buildCandidates(box, list, viewport);
+      var best = null;
+      var bestCost = currentCost;            // 只有严格更好才动，避免每次 tick 都微调
+  
       for (var i = 0; i < candidates.length; i++) {
-        var left = clampWithin(candidates[i].left, EDGE, maxLeft);
-        var top = clampWithin(candidates[i].top, EDGE, maxTop);
-        if (!overlaps(toEdges(left, top, box.width, box.height), obstacle)) {
-          return { left: left, top: top };
+        var rect = toEdges(candidates[i].left, candidates[i].top, box.width, box.height);
+        var cost = costOf(rect, list);
+        if (cost < bestCost - 1e-6) {
+          bestCost = cost;
+          best = candidates[i];
         }
       }
   
-      // 四面都放不下（窗口极窄），保持原样：用户还能手动拖
-      return null;
+      return best;
     }
   
-    BCP.placement = { avoid: avoid, overlaps: overlaps, EDGE: EDGE };
+    BCP.placement = {
+      place: place,
+      overlaps: overlaps,
+      intersectArea: intersectArea,
+      EDGE: EDGE
+    };
   })(__BCP__);
 
   /* ===== src/ui/styles.js —— 卡片的 CSS / HTML 模板 ===== */
@@ -777,6 +911,11 @@
    * 卡片放在 Shadow DOM 里，所以这些类名不会和 B 站自己的样式打架。
    * 页面结构只由脚本自己插入一个宿主节点，不改 B 站已有的任何 DOM ——
    * 「点选集点不动」这类问题，多半就出在多改了一处别人的节点上，所以宁可不改。
+   *
+   * pointer-events 的两层约定（很重要，别随手改）：
+   *   宿主容器 pointer-events:none —— 它是一块透明的固定定位区域，绝不拦截点击；
+   *   卡片本体 pointer-events:auto —— 点卡片就是点卡片，绝不能穿透到下面的
+   *   推荐列表 / 选集列表里去（穿透会让用户「点个进度条就跳走了」）。
    */
   (function (BCP) {
     'use strict';
@@ -786,15 +925,15 @@
     border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12),0 2px 6px rgba(0,0,0,.06);color:#18191c;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
     font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;
-    pointer-events:none}
+    pointer-events:auto}
   .card:hover{opacity:1}
   .hd{display:flex;align-items:center;gap:6px;padding:10px 10px 8px;cursor:grab;pointer-events:auto}
   .hd:active{cursor:grabbing}
   .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
   .ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .close{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:16px;line-height:17px;
+  .mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:17px;
     border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none}
-  .close:hover{background:#fdecec;color:#f56c6c}
+  .mini:hover{background:#eef0f2;color:#18191c}
   .bd{padding:0 12px 11px}
   .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
   .pct span{font-size:30px;line-height:1.05}
@@ -804,17 +943,22 @@
   .fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}
   .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
   .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
-  .ft{margin-top:7px;font-size:10.5px;color:#c9ced6}
+  .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}
+  .order{flex:none;border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;
+    font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}
+  .order:hover{border-color:#00aeec;color:#00aeec}
+  .order.on{border-color:#00aeec;color:#00aeec;background:rgba(0,174,236,.08)}
   /**
-   * 关闭后留下的恢复入口：只有一枚极小的胶囊，贴在右下角。
-   * 不这么做的话，卡片关掉就再也没有入口能叫回来（除非去清浏览器的 localStorage）。
+   * 收起后留下的入口：只有一枚极小的胶囊，贴在右下角。
+   * 卡片默认就是收起的 —— 一进页面就把两百多像素的卡片压在视频上，
+   * 那是「挡住内容」，不是「提供信息」。
    */
-  .pill{position:fixed;right:14px;bottom:14px;display:none;align-items:center;gap:5px;
-    height:26px;padding:0 10px 0 8px;border-radius:13px;background:#fff;border:1px solid #e5e7eb;
+  .pill{display:none;align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;
+    border-radius:13px;background:#fff;border:1px solid #e5e7eb;
     box-shadow:0 4px 14px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);color:#18191c;
     font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
     font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;
-    opacity:.7;transition:opacity .18s ease;pointer-events:auto}
+    opacity:.72;transition:opacity .18s ease;pointer-events:auto}
   .pill:hover{opacity:1}
   .pill .pdot{width:6px;height:6px;border-radius:50%;background:#00aeec;flex:none}
   .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
@@ -823,8 +967,10 @@
   .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
   .card.dark .bar{background:#31353b}
   .card.dark .row{color:#9aa0a8}
-  .card.dark .close{color:#8b9098}
-  .card.dark .close:hover{background:#3a2426;color:#ff8a80}
+  .card.dark .mini{color:#8b9098}
+  .card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}
+  .card.dark .order{border-color:#343941;color:#8b9098}
+  .card.dark .order.on{border-color:#00aeec;color:#5ec8f5;background:rgba(0,174,236,.14)}
   .pill.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb}
   `;
   
@@ -833,7 +979,7 @@
     <div class="hd" id="hd">
       <span class="dot"></span>
       <span class="ttl" id="ttl">合集总进度</span>
-      <button class="close" id="close" title="关闭卡片（右下角小胶囊可恢复）">×</button>
+      <button class="mini" id="mini" title="收起（右下角胶囊可再展开）" aria-label="收起">&#8212;</button>
     </div>
     <div class="bd">
       <div class="pct"><span id="pct">0.0</span><em>%</em></div>
@@ -843,7 +989,10 @@
       <div class="row"><span>本集进度</span><b id="cur">-</b></div>
       <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
       <div class="row" id="need-row"><span id="need-label">预计还需</span><b id="need">-</b></div>
-      <div class="ft">按累计时长计算 · 按住标题可拖动</div>
+      <div class="ft">
+        <span>按住标题可拖动</span>
+        <button class="order" id="order" title="合集列表是倒序排列时，点这里切换">正序</button>
+      </div>
     </div>
   </div>
   <button class="pill" id="pill" title="展开合集总进度"><span class="pdot"></span><span id="pill-pct">0.0%</span></button>
@@ -919,7 +1068,11 @@
         /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
         showNeed: !isFullSpeed,
         /** 1x 时把倍速写进标签，免得用户以为算错 */
-        needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计'
+        needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
+  
+        /** 合集顺序按钮：显示当前口径，点一下切换 */
+        reversed: !!stats.reversed,
+        orderText: stats.reversed ? '倒序' : '正序'
       };
     }
   
@@ -931,7 +1084,10 @@
    * 右下角悬浮卡片。
    *
    * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。
-   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 关闭，不做任何计算。
+   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 展开收起，不做任何计算。
+   *
+   * 默认是**收起**状态：只留右下角一枚小胶囊（显示百分比），点它才展开。
+   * 一进页面就铺开一张 250×200 的卡片压在视频上，那是干扰，不是帮助。
    */
   (function (BCP) {
     'use strict';
@@ -940,53 +1096,57 @@
     var clamp = BCP.util.clamp;
     var placement = BCP.placement;
   
-    var FALLBACK_WIDTH = 252;
-    var FALLBACK_HEIGHT = 180;
-    var EDGE_GAP = 4;
-    /** 四面都放不下时的兜底落点：顶栏（64px）下方的左上角，远离右侧选集面板 */
-    var FALLBACK_LEFT = 4;
-    var FALLBACK_TOP = 72;
+    var EDGE_GAP = 4;            // 拖动时与视口边缘留的空隙
+    var ANCHOR_RIGHT = 20;       // 默认锚点：右下角
+    var ANCHOR_BOTTOM = 20;
+    var DRAG_THRESHOLD = 3;      // 位移超过这个值才算「拖过」，否则当成一次点击
   
     /**
      * @param {object} options
-     * @param {string} options.hostId            挂载点 id
+     * @param {string} options.hostId             挂载点 id
      * @param {{load:Function, save:Function}} options.positionStore  位置持久化
-     * @param {Function} options.onClose         点右上角 × 时回调（整卡关闭）
-     * @param {Function} options.onRestore       点右下角小胶囊时回调（恢复显示）
-     * @param {Function} [options.obstacleRect]  返回要避开的矩形（选集面板），null 表示没有
+     * @param {Function} [options.obstacles]      返回要避开的矩形数组（选集面板 / 播放器）
+     * @param {Function} [options.onToggle]       展开 / 收起回调
+     * @param {Function} [options.onOrder]        点「正序/倒序」按钮的回调
      */
     function createCard(options) {
       var hostId = options.hostId;
       var positionStore = options.positionStore;
-      var onClose = options.onClose || function () { };
-      var onRestore = options.onRestore || function () { };
-      var obstacleRect = options.obstacleRect || function () { return null; };
+      var obstacles = options.obstacles || function () { return []; };
+      var onToggle = options.onToggle || function () { };
+      var onOrder = options.onOrder || function () { };
   
       var host = null;
       var shadow = null;
       var refs = {};
       var dragging = null;
-      var hiddenState = false;
+      var open = false;          // 默认收起
       var visible = true;
+      var manual = false;        // 用户亲手拖过：位置归用户，不再自动贴右下角
+  
+      /* ---------------- 挂载 ---------------- */
   
       function mount() {
         if (host && host.isConnected) {
-          avoidObstacle();
+          layout();
           return;
         }
   
         host = document.createElement('div');
         host.id = hostId;
-        // pointer-events:none 让宿主容器永不拦截点击，命中测试只发生在卡片本身上
-        host.style.cssText = 'position:fixed;z-index:2147483000;pointer-events:none;';
+        // 宿主只有 pointer-events:none 才对：它是一块透明的固定定位区域，
+        // 命中测试只发生在卡片本体上。卡片本体自己带 pointer-events:auto，
+        // 所以点卡片不会穿透到底下的推荐列表（那是之前的一个真 bug）。
+        host.style.cssText = 'position:fixed;z-index:2147483000;pointer-events:none;' +
+          'right:' + ANCHOR_RIGHT + 'px;bottom:' + ANCHOR_BOTTOM + 'px;';
   
         var saved = positionStore.load();
         if (saved) {
+          manual = true;
+          host.style.right = 'auto';
+          host.style.bottom = 'auto';
           host.style.left = saved.left + 'px';
           host.style.top = saved.top + 'px';
-        } else {
-          host.style.right = '20px';
-          host.style.bottom = '20px';
         }
   
         shadow = host.attachShadow({ mode: 'open' });
@@ -996,7 +1156,7 @@
         refs = {
           card: shadow.getElementById('card'),
           hd: shadow.getElementById('hd'),
-          close: shadow.getElementById('close'),
+          mini: shadow.getElementById('mini'),
           pill: shadow.getElementById('pill'),
           pillPct: shadow.getElementById('pill-pct'),
           pct: shadow.getElementById('pct'),
@@ -1007,58 +1167,71 @@
           rem: shadow.getElementById('rem'),
           needRow: shadow.getElementById('need-row'),
           needLabel: shadow.getElementById('need-label'),
-          need: shadow.getElementById('need')
+          need: shadow.getElementById('need'),
+          order: shadow.getElementById('order')
         };
   
-        refs.close.addEventListener('click', function (e) {
+        refs.mini.addEventListener('click', function (e) {
           e.stopPropagation();
-          onClose();
+          setOpen(false);
         });
   
         refs.pill.addEventListener('click', function (e) {
           e.stopPropagation();
-          onRestore();
+          setOpen(true);
         });
   
-        bindDrag();
-        applyHidden();
-        applyVisibility();
-        avoidObstacle();
+        refs.order.addEventListener('click', function (e) {
+          e.stopPropagation();
+          onOrder();
+        });
   
-        // 窗口尺寸变化后面板位置会变，重新算一次避让
-        window.addEventListener('resize', avoidObstacle);
+        shieldEvents();
+        bindDrag();
+  
+        applyOpen();
+        applyVisibility();
+        layout();
+  
+        window.addEventListener('resize', layout);
       }
   
       /**
-       * 卡片压在选集面板上的话挪开 —— 否则用户点选集条目点在卡片上，表现为「点不动」。
-       * 用户手动拖到面板上时也会被推开，这是刻意的：挡住选集入口比位置自由更重要。
+       * 卡片里的点击不往页面冒泡。
+       *
+       * 卡片是 fixed 浮在推荐列表 / 视频上面的一块独立元素，事件却不认「浮在上面」，
+       * 会一路冒到 document，被 B 站挂在页面上的委托监听接住 —— 表现就是
+       * 「我点了一下卡片，页面跳到推荐视频去了」。这里把冒泡截住就行，
+       * 完全不需要处理 B 站自己的任何逻辑。
        */
-      function avoidObstacle() {
+      function shieldEvents() {
+        var types = ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu'];
+        [refs.card, refs.pill].forEach(function (node) {
+          if (!node) return;
+          types.forEach(function (type) {
+            node.addEventListener(type, function (e) { e.stopPropagation(); }, false);
+          });
+        });
+      }
+  
+      /* ---------------- 定位 ---------------- */
+  
+      /**
+       * 把卡片挪到不碍事的地方。
+       * 干净（没压住选集列表 / 播放器）就原地不动；压住了交给 placement 挑一个代价最小的落点。
+       */
+      function layout() {
         if (!host || !host.isConnected || dragging) return;
   
         var rect = host.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;   // 还没布局 / 被隐藏
+        if (!rect.width || !rect.height) return;    // 还没布局 / 被隐藏
   
-        var obstacle = obstacleRect();
-        if (!obstacle) return;
-  
-        // 不相交就什么都不做：用户在空地上自己挑的位置，尊重它
-        var box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-        if (!placement.overlaps(
-          { left: box.left, top: box.top, right: box.left + box.width, bottom: box.top + box.height },
-          obstacle
-        )) return;
-  
-        var next = placement.avoid(box, obstacle,
-          { width: window.innerWidth, height: window.innerHeight });
-  
-        // 四面都放不下（窗口极窄 / 面板几乎占满）：退到左上角。
-        // 宁可盖住画面，也不能盖住选集列表 —— 后者是必须能点的入口。
-        if (!next) next = { left: FALLBACK_LEFT, top: FALLBACK_TOP };
-  
-        var currentLeft = parseFloat(host.style.left);
-        var currentTop = parseFloat(host.style.top);
-        if (Math.abs(currentLeft - next.left) < 0.5 && Math.abs(currentTop - next.top) < 0.5) return;
+        var next = placement.place(
+          { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          obstacles() || [],
+          { width: window.innerWidth, height: window.innerHeight }
+        );
+        if (!next) return;
   
         host.style.right = 'auto';
         host.style.bottom = 'auto';
@@ -1066,13 +1239,31 @@
         host.style.top = Math.round(next.top) + 'px';
       }
   
+      /** 回到默认锚点（右下角）—— 只有没被用户拖过时才允许这么做 */
+      function resetAnchor() {
+        if (!host) return;
+        host.style.left = '';
+        host.style.top = '';
+        host.style.right = ANCHOR_RIGHT + 'px';
+        host.style.bottom = ANCHOR_BOTTOM + 'px';
+      }
+  
+      /* ---------------- 拖动 ---------------- */
+  
       function bindDrag() {
         var handle = refs.hd;
   
         handle.addEventListener('pointerdown', function (e) {
           if (e.button !== 0) return;
+  
           var rect = host.getBoundingClientRect();
-          dragging = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+          dragging = {
+            dx: e.clientX - rect.left,
+            dy: e.clientY - rect.top,
+            startX: e.clientX,
+            startY: e.clientY,
+            moved: false
+          };
   
           // 从 right/bottom 定位切到 left/top，拖动时坐标才直观
           host.style.right = 'auto';
@@ -1091,8 +1282,14 @@
   
       function onDragMove(e) {
         if (!dragging) return;
-        var w = host.offsetWidth || FALLBACK_WIDTH;
-        var h = host.offsetHeight || FALLBACK_HEIGHT;
+  
+        if (Math.abs(e.clientX - dragging.startX) > DRAG_THRESHOLD ||
+          Math.abs(e.clientY - dragging.startY) > DRAG_THRESHOLD) {
+          dragging.moved = true;
+        }
+  
+        var w = host.offsetWidth;
+        var h = host.offsetHeight;
         var x = clamp(e.clientX - dragging.dx, EDGE_GAP, window.innerWidth - w - EDGE_GAP);
         var y = clamp(e.clientY - dragging.dy, EDGE_GAP, window.innerHeight - h - EDGE_GAP);
         host.style.left = x + 'px';
@@ -1101,28 +1298,50 @@
   
       function onDragEnd() {
         if (!dragging) return;
+  
+        var moved = dragging.moved;
         dragging = null;
   
         window.removeEventListener('pointermove', onDragMove);
         window.removeEventListener('pointerup', onDragEnd);
         window.removeEventListener('pointercancel', onDragEnd);
   
-        avoidObstacle();          // 拖到选集面板上就顺手推开，别挡住点选集
+        if (!moved) {
+          // 只是点了一下标题栏：没拖动就别把位置钉死，继续保持右下角吸附
+          if (!manual) resetAnchor();
+          layout();
+          return;
+        }
+  
+        manual = true;
+        layout();                  // 拖到选集列表 / 播放器上就顺手推开
         var rect = host.getBoundingClientRect();
         positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
       }
   
-      /**
-       * 关闭 / 恢复整张卡片。
-       * 关闭时卡片整块 none，右下角换成一枚只显示百分比的小胶囊 —— 否则关掉就再也没有入口叫回来。
-       */
-      function applyHidden() {
+      /* ---------------- 展开 / 收起 ---------------- */
+  
+      function applyOpen() {
         if (!refs.card) return;
-        refs.card.style.display = hiddenState ? 'none' : '';
-        refs.pill.style.display = hiddenState ? 'inline-flex' : 'none';
+        refs.card.style.display = open ? '' : 'none';
+        refs.pill.style.display = open ? 'none' : 'inline-flex';
       }
   
-      /** 整块卡片显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
+      /**
+       * @param {boolean} next true = 展开，false = 收起成胶囊
+       */
+      function setOpen(next) {
+        var value = !!next;
+        if (value === open) return;
+  
+        open = value;
+        applyOpen();
+        if (!manual) resetAnchor();    // 展开和收起的尺寸差很多，重新贴回右下角再算避让
+        layout();
+        onToggle(open);
+      }
+  
+      /** 整块显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
       function applyVisibility() {
         if (!host) return;
         host.style.display = visible ? '' : 'none';
@@ -1133,16 +1352,10 @@
         applyVisibility();
       }
   
-      /** 关闭状态由调用方持有并持久化，这里只负责渲染 */
-      function setHidden(next) {
-        hiddenState = !!next;
-        applyHidden();
-      }
-  
       /** @param {object} vm presenter.toViewModel() 的结果 */
       function paint(vm) {
         if (!refs.pct) return;
-        avoidObstacle();
+        layout();
   
         refs.pct.textContent = vm.percentText.replace('%', '');
         refs.fill.style.width = vm.fillWidth;
@@ -1154,7 +1367,11 @@
         refs.need.textContent = vm.needText;
         // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
         refs.needRow.style.display = vm.showNeed ? '' : 'none';
-        // 卡片关闭时，胶囊上的百分比仍要跟着走
+  
+        refs.order.textContent = vm.orderText;
+        refs.order.classList.toggle('on', !!vm.reversed);
+  
+        // 收起时，胶囊上的百分比仍要跟着走
         if (refs.pillPct) refs.pillPct.textContent = vm.percentText;
       }
   
@@ -1170,10 +1387,12 @@
       return {
         mount: mount,
         paint: paint,
-        setHidden: setHidden,
+        layout: layout,
+        setOpen: setOpen,
         setDark: setDark,
         setVisible: setVisible,
-        isMounted: isMounted
+        isMounted: isMounted,
+        isOpen: function () { return open; }
       };
     }
   
@@ -1187,7 +1406,7 @@
    * 设计上这里只做三件事：  
    *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）  
    *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染  
-   *   3. 维护「关闭状态」「夜间模式」这类跨模块的小状态  
+   *   3. 维护「合集是正序还是倒序」「夜间模式」这类跨模块的小状态  
    */  
   (function (BCP) {  
     'use strict';  
@@ -1199,7 +1418,7 @@
     var presenter = BCP.presenter;  
     var cardFactory = BCP.card;  
     
-    var STORAGE_KEYS = { hidden: 'bcp.hidden', position: 'bcp.pos' };  
+    var STORAGE_KEYS = { position: 'bcp.pos', order: 'bcp.order' };  
     var DOM_IDS = { host: 'bcp-host' };  
     
     var TICK_INTERVAL = 800;        // 主循环间隔（ms）  
@@ -1208,14 +1427,16 @@
     var RETRY_EVERY = 8;  
     var THEME_CHECK_EVERY = 6;      // 每 6 个 tick 才重新判断夜间模式，省性能  
     var MISS_HIDE_TICKS = 10;       // 连续这么多个 tick 拿不到数据，就把卡片藏起来  
+    var ORDER_MEMORY = 40;          // 最多记住多少个合集的正序/倒序选择  
     
     var model = null;  
     var ticks = 0;  
     var missTicks = 0;  
     var lastHref = location.href;  
     var darkState = null;  
-    var hidden = util.readStorage(STORAGE_KEYS.hidden) === '1';  
     var timer = null;  
+    
+    /* ---------------- 位置 / 顺序的持久化 ---------------- */  
     
     var positionStore = {  
       load: function () {  
@@ -1232,25 +1453,53 @@
       }  
     };  
     
+    /**  
+     * 正序 / 倒序是按「合集」记的（key = season:xxx / pages:xxx）。  
+     * 用户只要在真碰到倒序合集时点一次，之后这个合集都记得住；  
+     * 别的合集不受影响，默认仍是正序。  
+     */  
+    function readOrderMap() {  
+      try {  
+        var parsed = JSON.parse(util.readStorage(STORAGE_KEYS.order) || '{}');  
+        return parsed && typeof parsed === 'object' ? parsed : {};  
+      } catch (e) {  
+        return {};  
+      }  
+    }  
+    
+    var orderMap = readOrderMap();  
+    
+    function isReversed(key) {  
+      return !!key && orderMap[key] === 1;  
+    }  
+    
+    function rememberOrder(key, reversed) {  
+      if (!key) return;  
+    
+      if (reversed) orderMap[key] = 1;  
+      else delete orderMap[key];  
+    
+      // localStorage 不是无限的：只留最近的若干个合集  
+      var keys = Object.keys(orderMap);  
+      for (var i = 0; i < keys.length - ORDER_MEMORY; i++) delete orderMap[keys[i]];  
+    
+      util.writeStorage(STORAGE_KEYS.order, JSON.stringify(orderMap));  
+    }  
+    
+    /** 正序 ⇄ 倒序：只影响「谁排在前面」，不影响任何一集的时长 */  
+    function toggleOrder() {  
+      if (!model) return;  
+      model.reversed = !model.reversed;  
+      rememberOrder(model.key, model.reversed);  
+      paint();  
+    }  
+    
     var card = cardFactory.create({  
       hostId: DOM_IDS.host,  
       positionStore: positionStore,  
-      obstacleRect: collect.panelRect,  
-      onClose: function () { setHidden(true); },  
-      onRestore: function () { setHidden(false); }  
+      obstacles: collect.obstacles,  
+      onOrder: toggleOrder  
     });  
-    
-    /* ---------------- 状态 ---------------- */  
-    
-    function setHidden(next) {  
-      hidden = !!next;  
-      util.writeStorage(STORAGE_KEYS.hidden, hidden ? '1' : '0');  
-      card.setHidden(hidden);  
-      if (!hidden) {  
-        card.mount();  
-        paint();  
-      }  
-    }  
     
     /* ---------------- 取数据 ---------------- */  
     
@@ -1263,10 +1512,11 @@
         model.episodes.length === next.episodes.length;  
       if (unchanged) return;  
     
+      next.reversed = isReversed(next.key);  
       model = next;  
       missTicks = 0;  
+    
       card.mount();  
-      card.setHidden(hidden);  
       card.setVisible(true);  
       paint();  
     }  
@@ -1325,8 +1575,6 @@
     }  
     
     function start() {  
-      card.setHidden(hidden);  
-    
       timer = setInterval(function () {  
         try { tick(); } catch (e) { /* 绝不打断页面 */ }  
       }, TICK_INTERVAL);  
@@ -1346,8 +1594,7 @@
     BCP.app = {  
       start: start,  
       stop: stop,  
-      buildModel: buildModel,  
-      setHidden: setHidden  
+      buildModel: buildModel  
     };  
   })(__BCP__);
   __BCP__.app.start();
