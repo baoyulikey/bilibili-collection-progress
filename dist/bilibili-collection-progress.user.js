@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      1.4.0
+// @version      1.4.1
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -17,7 +17,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.4.0
+ * 版本 1.4.1
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -847,8 +847,6 @@
       <div class="bar"><div class="fill" id="fill"></div></div>
       <div class="row"><span>当前集数</span><b id="ep">-</b></div>
       <div class="row"><span>本集进度</span><b id="cur">-</b></div>
-      <div class="row"><span>合集总时长</span><b id="total">-</b></div>
-      <div class="row"><span>已观看</span><b id="watched">-</b></div>
       <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
       <div class="row"><span id="need-label">预计还需</span><b id="need">-</b></div>
       <div class="ft">按累计时长计算 · 按住标题可拖动</div>
@@ -917,7 +915,10 @@
         currentText: duration.formatDuration(stats.watchedInCurrent) + ' / ' +
           duration.formatDuration(stats.currentDuration),
         totalText: totalText,
-        /** 已观看时长：前面所有集 + 本集已播。与「合集总时长」「剩余时长」三行可对账 */
+        /**
+         * 总时长与已观看只用来拼上面的 summaryText（「已看 A / 共 B」），
+         * 不再各自单独成行 —— 进度条上方已经显示过一次，下面重复列会显得啰嗦。
+         */
         watchedText: watchedText,
         remainText: remainText,
   
@@ -1011,8 +1012,6 @@
           fill: shadow.getElementById('fill'),
           ep: shadow.getElementById('ep'),
           cur: shadow.getElementById('cur'),
-          total: shadow.getElementById('total'),
-          watched: shadow.getElementById('watched'),
           rem: shadow.getElementById('rem'),
           needLabel: shadow.getElementById('need-label'),
           need: shadow.getElementById('need')
@@ -1148,8 +1147,6 @@
         refs.sub.textContent = vm.summaryText;
         refs.ep.textContent = vm.episodeText;
         refs.cur.textContent = vm.currentText;
-        refs.total.textContent = vm.totalText;
-        refs.watched.textContent = vm.watchedText;
         refs.rem.textContent = vm.remainText;
         refs.needLabel.textContent = vm.needLabel;
         refs.need.textContent = vm.needText;

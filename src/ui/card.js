@@ -72,8 +72,6 @@
         fill: shadow.getElementById('fill'),
         ep: shadow.getElementById('ep'),
         cur: shadow.getElementById('cur'),
-        total: shadow.getElementById('total'),
-        watched: shadow.getElementById('watched'),
         rem: shadow.getElementById('rem'),
         needLabel: shadow.getElementById('need-label'),
         need: shadow.getElementById('need')
@@ -209,8 +207,6 @@
       refs.sub.textContent = vm.summaryText;
       refs.ep.textContent = vm.episodeText;
       refs.cur.textContent = vm.currentText;
-      refs.total.textContent = vm.totalText;
-      refs.watched.textContent = vm.watchedText;
       refs.rem.textContent = vm.remainText;
       refs.needLabel.textContent = vm.needLabel;
       refs.need.textContent = vm.needText;

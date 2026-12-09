@@ -44,7 +44,10 @@ async function runPage(options) {
     return { mounted: false };
   }
 
-  const text = (id) => host.shadowRoot.getElementById(id).textContent;
+  const text = (id) => {
+    const node = host.shadowRoot.getElementById(id);
+    return node ? node.textContent : null;
+  };
 
   const result = {
     mounted: true,
@@ -52,9 +55,10 @@ async function runPage(options) {
     summary: text('sub'),
     episode: text('ep'),
     current: text('cur'),
+    // 总时长与已观看已并入 summaryText，这里读的是「是否还残留独立成行」
     total: text('total'),
-    remain: text('rem'),
     watched: text('watched'),
+    remain: text('rem'),
     needLabel: text('need-label'),
     need: text('need'),
     title: text('ttl')
@@ -75,8 +79,9 @@ test('合集页：首集看一半，面板数字正确', async () => {
 
   assert.equal(result.mounted, true);
   assert.equal(result.percent, '15.3');
-  assert.equal(result.total, '20:50');
-  assert.equal(result.watched, '03:11');
+  assert.equal(result.summary, '已看 03:11 / 共 20:50');
+  assert.equal(result.total, null);
+  assert.equal(result.watched, null);
   assert.equal(result.episode, '1 / 6 集');
   assert.equal(result.current, '03:11 / 04:15');
   // 剩余 1058.75s 按 1.5x 折算 ≈ 706s = 11:46
@@ -94,7 +99,7 @@ test('多 P 页：集数与总时长按 pages 计算', async () => {
   });
 
   assert.equal(result.mounted, true);
-  assert.equal(result.total, '17:54');
+  assert.equal(result.summary, '已看 01:19 / 共 17:54');
   assert.equal(result.episode, '1 / 8 集');
   assert.equal(result.percent, '7.36');
 });
@@ -110,7 +115,7 @@ test('没有页面状态时，靠 DOM 兜底也能渲染', async () => {
 
   assert.equal(result.mounted, true);
   assert.equal(result.episode, '2 / 6 集');
-  assert.equal(result.total, '20:50');
+  assert.equal(result.summary, '已看 06:00 / 共 20:50');
 });
 
 test('重复注入只渲染一份（扩展版与油猴版共存保护）', async () => {

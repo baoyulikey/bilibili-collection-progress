@@ -52,7 +52,10 @@
       currentText: duration.formatDuration(stats.watchedInCurrent) + ' / ' +
         duration.formatDuration(stats.currentDuration),
       totalText: totalText,
-      /** 已观看时长：前面所有集 + 本集已播。与「合集总时长」「剩余时长」三行可对账 */
+      /**
+       * 总时长与已观看只用来拼上面的 summaryText（「已看 A / 共 B」），
+       * 不再各自单独成行 —— 进度条上方已经显示过一次，下面重复列会显得啰嗦。
+       */
       watchedText: watchedText,
       remainText: remainText,
 
