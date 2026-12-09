@@ -52,6 +52,8 @@
       currentText: duration.formatDuration(stats.watchedInCurrent) + ' / ' +
         duration.formatDuration(stats.currentDuration),
       totalText: totalText,
+      /** 已观看时长：前面所有集 + 本集已播。与「合集总时长」「剩余时长」三行可对账 */
+      watchedText: watchedText,
       remainText: remainText,
 
       /** 按倍速折算后还要花多久 */

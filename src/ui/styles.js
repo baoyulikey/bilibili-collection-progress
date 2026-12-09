@@ -59,6 +59,7 @@
     <div class="row"><span>当前集数</span><b id="ep">-</b></div>
     <div class="row"><span>本集进度</span><b id="cur">-</b></div>
     <div class="row"><span>合集总时长</span><b id="total">-</b></div>
+    <div class="row"><span>已观看</span><b id="watched">-</b></div>
     <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
     <div class="row"><span id="need-label">预计还需</span><b id="need">-</b></div>
     <div class="ft">按累计时长计算 · 按住标题可拖动</div>

@@ -54,6 +54,7 @@ async function runPage(options) {
     current: text('cur'),
     total: text('total'),
     remain: text('rem'),
+    watched: text('watched'),
     needLabel: text('need-label'),
     need: text('need'),
     title: text('ttl')
@@ -75,6 +76,7 @@ test('合集页：首集看一半，面板数字正确', async () => {
   assert.equal(result.mounted, true);
   assert.equal(result.percent, '15.3');
   assert.equal(result.total, '20:50');
+  assert.equal(result.watched, '03:11');
   assert.equal(result.episode, '1 / 6 集');
   assert.equal(result.current, '03:11 / 04:15');
   // 剩余 1058.75s 按 1.5x 折算 ≈ 706s = 11:46

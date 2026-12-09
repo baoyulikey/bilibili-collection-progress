@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 
 const { loadBCP } = require('./support/load');
 
-const { presenter } = loadBCP();
+const { presenter, duration } = loadBCP();
 
 const stats = {
   total: 1250,
@@ -32,7 +32,13 @@ test('toViewModel：几行明细文案', () => {
   assert.equal(vm.episodeText, '1 / 6 集');
   assert.equal(vm.currentText, '03:11 / 04:15');
   assert.equal(vm.totalText, '20:50');
+  assert.equal(vm.watchedText, '03:11');
   assert.equal(vm.remainText, '17:39');
+  // 已观看 + 剩余 = 总时长，三行能对上账
+  assert.equal(
+    duration.parseDuration(vm.watchedText) + duration.parseDuration(vm.remainText),
+    duration.parseDuration(vm.totalText)
+  );
 });
 
 test('toViewModel：非 1x 倍速时「预计还需」按倍速折算并在标签上标出倍速', () => {
