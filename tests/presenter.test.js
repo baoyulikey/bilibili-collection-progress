@@ -46,10 +46,13 @@ test('toViewModel：非 1x 倍速时「预计还需」按倍速折算并在标�
   // 剩余 1058.75s ÷ 1.5 ≈ 706s = 11:46（而不是 17:39）
   assert.equal(vm.needText, '11:46');
   assert.equal(vm.needLabel, '按 1.5x 预计');
+  assert.equal(vm.showNeed, true);
 
   const normal = presenter.toViewModel({ ...stats, rate: 1 }, { open: true });
   assert.equal(normal.needText, '17:39');
   assert.equal(normal.needLabel, '预计还需');
+  // 1x 时「预计还需」与「剩余时长」是同一个数，整行不展示
+  assert.equal(normal.showNeed, false);
 });
 
 test('toViewModel：倍速异常值不产生 Infinity / NaN', () => {

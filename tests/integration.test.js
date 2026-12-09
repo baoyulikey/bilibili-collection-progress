@@ -61,6 +61,8 @@ async function runPage(options) {
     remain: text('rem'),
     needLabel: text('need-label'),
     need: text('need'),
+    // 'none' = 这一行被整行收起（1x 倍速时与「剩余时长」重复）
+    needRowDisplay: host.shadowRoot.getElementById('need-row').style.display,
     title: text('ttl')
   };
 
@@ -88,6 +90,8 @@ test('合集页：首集看一半，面板数字正确', async () => {
   assert.equal(result.remain, '17:39');
   assert.equal(result.need, '11:46');
   assert.equal(result.needLabel, '按 1.5x 预计');
+  // 非 1x 时这一行必须显示
+  assert.notEqual(result.needRowDisplay, 'none');
 });
 
 test('多 P 页：集数与总时长按 pages 计算', async () => {
@@ -102,6 +106,8 @@ test('多 P 页：集数与总时长按 pages 计算', async () => {
   assert.equal(result.summary, '已看 01:19 / 共 17:54');
   assert.equal(result.episode, '1 / 8 集');
   assert.equal(result.percent, '7.36');
+  // 1x 倍速下「预计还需」等于「剩余时长」，整行收起
+  assert.equal(result.needRowDisplay, 'none');
 });
 
 test('没有页面状态时，靠 DOM 兜底也能渲染', async () => {

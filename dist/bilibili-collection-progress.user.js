@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      1.4.1
+// @version      1.4.2
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -17,7 +17,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.4.1
+ * 版本 1.4.2
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -848,7 +848,7 @@
       <div class="row"><span>当前集数</span><b id="ep">-</b></div>
       <div class="row"><span>本集进度</span><b id="cur">-</b></div>
       <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
-      <div class="row"><span id="need-label">预计还需</span><b id="need">-</b></div>
+      <div class="row" id="need-row"><span id="need-label">预计还需</span><b id="need">-</b></div>
       <div class="ft">按累计时长计算 · 按住标题可拖动</div>
     </div>
   </div>
@@ -924,6 +924,8 @@
   
         /** 按倍速折算后还要花多久 */
         needText: needText,
+        /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
+        showNeed: !isFullSpeed,
         /** 1x 时不啰嗦，直接叫「预计还需」；非 1x 把倍速写进标签，免得用户以为算错 */
         needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
   
@@ -1013,6 +1015,7 @@
           ep: shadow.getElementById('ep'),
           cur: shadow.getElementById('cur'),
           rem: shadow.getElementById('rem'),
+          needRow: shadow.getElementById('need-row'),
           needLabel: shadow.getElementById('need-label'),
           need: shadow.getElementById('need')
         };
@@ -1150,6 +1153,8 @@
         refs.rem.textContent = vm.remainText;
         refs.needLabel.textContent = vm.needLabel;
         refs.need.textContent = vm.needText;
+        // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
+        refs.needRow.style.display = vm.showNeed ? '' : 'none';
         refs.ttl.textContent = vm.titleText;
       }
   

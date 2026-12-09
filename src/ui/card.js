@@ -73,6 +73,7 @@
         ep: shadow.getElementById('ep'),
         cur: shadow.getElementById('cur'),
         rem: shadow.getElementById('rem'),
+        needRow: shadow.getElementById('need-row'),
         needLabel: shadow.getElementById('need-label'),
         need: shadow.getElementById('need')
       };
@@ -210,6 +211,8 @@
       refs.rem.textContent = vm.remainText;
       refs.needLabel.textContent = vm.needLabel;
       refs.need.textContent = vm.needText;
+      // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
+      refs.needRow.style.display = vm.showNeed ? '' : 'none';
       refs.ttl.textContent = vm.titleText;
     }
 

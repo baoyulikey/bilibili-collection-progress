@@ -61,6 +61,8 @@
 
       /** 按倍速折算后还要花多久 */
       needText: needText,
+      /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
+      showNeed: !isFullSpeed,
       /** 1x 时不啰嗦，直接叫「预计还需」；非 1x 把倍速写进标签，免得用户以为算错 */
       needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
 
