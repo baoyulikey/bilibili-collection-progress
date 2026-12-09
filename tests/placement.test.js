@@ -14,7 +14,8 @@ const { placement } = loadBCP();
 // 1366×768 的真实量测数据
 const VIEWPORT = { width: 1366, height: 768 };
 const CARD = { width: 252, height: 200 };
-const PILL = { width: 80, height: 26 };
+// 收起态：只折叠内容区，宽度不变，高度只剩标题栏
+const FOLDED = { width: 252, height: 38 };
 
 const PANEL = { left: 932, top: 327, right: 1282, bottom: 666, weight: 4 };
 const PLAYER = { left: 0, top: 64, right: 1366, bottom: 704, weight: 1 };
@@ -39,7 +40,7 @@ test('place：当前位置本来就干净时不动（避免每个 tick 微调）
   const box = { left: 40, top: 240, width: CARD.width, height: CARD.height };
   assert.equal(placement.place(box, [PANEL], VIEWPORT), null);
 
-  const clean = { left: 1278, top: 734, width: PILL.width, height: PILL.height };
+  const clean = { left: 1366 - FOLDED.width - 8, top: 768 - FOLDED.height - 8, ...FOLDED };
   assert.equal(placement.place(clean, [PLAYER, PANEL], VIEWPORT), null);
 });
 
@@ -54,13 +55,13 @@ test('place：压在选集列表上时挪开，且挪完真的不相交', () => 
   assert.ok(next.left + CARD.width <= PANEL.left, `left=${next.left}`);
 });
 
-test('place：收起后的胶囊也不会压在面板右下角', () => {
+test('place：收起后的标题栏（同宽、只矮一点）也不会压在面板右下角', () => {
   const tallPanel = { left: 932, top: 327, right: 1282, bottom: 760, weight: 4 };
-  const box = { left: 1366 - PILL.width - 8, top: 768 - PILL.height - 8, ...PILL };
+  const box = { left: 1366 - FOLDED.width - 8, top: 768 - FOLDED.height - 8, ...FOLDED };
 
   const next = placement.place(box, [tallPanel], VIEWPORT);
   assert.ok(next);
-  assert.equal(overlapsAny({ ...next, ...PILL }, [tallPanel]), false);
+  assert.equal(overlapsAny({ ...next, ...FOLDED }, [tallPanel]), false);
 });
 
 test('place：宁可压到播放器一点，也不压选集列表', () => {

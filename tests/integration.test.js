@@ -71,8 +71,9 @@ async function runPage(options) {
     // 'none' = 这一行被整行收起（1x 倍速时与「剩余时长」重复）
     needRowDisplay: sr.getElementById('need-row').style.display,
     cardDisplay: sr.getElementById('card').style.display,
-    pillDisplay: sr.getElementById('pill').style.display,
-    pillText: text('pill-pct')
+    // 默认收起 = 只折叠内容区，标题栏留着
+    bodyDisplay: sr.getElementById('bd').style.display,
+    hdPct: text('hd-pct')
   };
 
   // 脚本里有 setInterval 主循环，关掉 jsdom 才会让测试进程退出
@@ -148,10 +149,11 @@ test('重复注入只渲染一份（扩展版与油猴版共存保护）', async
 });
 
 /**
- * 默认收起：一进合集页就把 250×200 的卡片摊在视频上，挡住的是内容本身。
- * 用户明确要求「默认收起，点开才用」，这里锁住这个行为。
+ * 默认收起（1.7.0 起的新形态）：
+ * 一进合集页就把 250×200 的卡片摊在视频上会挡住内容，但缩成一枚小胶囊又看不清也拖不动。
+ * 所以默认只折叠**内容区**：宽度、标题栏、右侧按钮全都留着，收起后照样能拖、能看到百分比。
  */
-test('默认是收起状态，只留一枚小胶囊；点胶囊展开，点减号再收起', async () => {
+test('默认收起：只折叠内容区，标题栏与宽度都保留', async () => {
   const { dom, sr } = await bootDom({
     mode: 'season',
     currentIndex: 0,
@@ -160,22 +162,102 @@ test('默认是收起状态，只留一枚小胶囊；点胶囊展开，点减�
   });
 
   const card = sr.getElementById('card');
-  const pill = sr.getElementById('pill');
+  const bd = sr.getElementById('bd');
+  const hdPct = sr.getElementById('hd-pct');
+  const fold = sr.getElementById('fold');
 
-  assert.equal(card.style.display, 'none', '进页面时卡片必须是收起的');
-  assert.equal(pill.style.display, 'inline-flex', '收起时留下胶囊入口');
-  assert.equal(sr.getElementById('pill-pct').textContent, '15.3%', '胶囊上要能看到进度');
+  assert.notEqual(card.style.display, 'none', '卡片本体要留着（只是内容收起来）');
+  assert.equal(card.classList.contains('folded'), true);
+  assert.equal(bd.style.display, 'none', '默认收起：内容区不可见');
 
-  pill.click();
-  assert.notEqual(card.style.display, 'none', '点胶囊后卡片展开');
-  assert.equal(pill.style.display, 'none', '展开后胶囊自己收起');
+  // 标题栏还在，而且上面就能看到进度、能拖动
+  assert.ok(sr.getElementById('hd'), '标题栏必须保留，否则收起后就没法拖了');
+  assert.notEqual(hdPct.style.display, 'none', '收起时标题栏要显示百分比');
+  assert.equal(hdPct.textContent, '15.3%');
+  assert.equal(fold.textContent, '+', '收起时按钮是「展开」');
+  assert.equal(fold.getAttribute('aria-expanded'), 'false');
 
-  sr.getElementById('mini').click();
-  assert.equal(card.style.display, 'none', '点减号收回去');
-  assert.equal(pill.style.display, 'inline-flex');
+  // 宽度由 CSS 固定，收起不改变（不是变成小胶囊）
+  assert.match(loadBundle(), /\.card\{[^}]*width:252px/);
+  assert.doesNotMatch(loadBundle(), /\.pill\{/, '胶囊那一套已经删掉了');
+
+  fold.click();
+  assert.equal(card.classList.contains('folded'), false, '点 + 展开');
+  assert.notEqual(bd.style.display, 'none', '内容区回来了');
+  assert.equal(hdPct.style.display, 'none', '展开后百分比交给正文大字');
+  assert.equal(fold.textContent, '\u2212', '展开后按钮是「收起」');
+  assert.equal(fold.getAttribute('aria-expanded'), 'true');
+
+  fold.click();
+  assert.equal(card.classList.contains('folded'), true, '点减号收回去');
+  assert.equal(bd.style.display, 'none');
 
   dom.window.close();
 });
+
+/**
+ * 点 ×：整块浮层消失，而且**本次页面不再复活**（用户：只有刷新页面它才可以重新出来）。
+ * 主循环每 800ms 跑一次，很容易把藏起来的东西又画回来，所以这里等两个 tick 再断言。
+ */
+test('点 × 彻底关闭：主循环不会把它画回来，重新注入（刷新）才出现', async () => {
+  const options = {
+    mode: 'season',
+    currentIndex: 0,
+    durations: SEASON_DURATIONS,
+    video: { duration: 200, currentTime: 150, playbackRate: 1.5 }
+  };
+
+  const { dom, host, sr } = await bootDom(options, 900);
+
+  sr.getElementById('close').click();
+  assert.equal(host.style.display, 'none', '点 × 后整块浮层消失');
+
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  assert.equal(host.style.display, 'none', '主循环跑了两个 tick 也不能让它自己回来');
+  // 也不该写任何持久化：刷新页面必须能重新出现
+  assert.equal(dom.window.localStorage.getItem('bcp.closed'), null);
+  dom.window.close();
+
+  // 重新注入一次 = 刷新页面，卡片应当照常出现
+  const again = await bootDom(options, 900);
+  assert.notEqual(again.host.style.display, 'none', '刷新后要重新出现');
+  assert.notEqual(again.sr.getElementById('card').style.display, 'none');
+  again.dom.window.close();
+});
+
+/**
+ * 标题栏上的按钮必须点得动。
+ *
+ * 1.6.0 的减号「点了没反应」，根因是 pointerdown 在标题栏上做了 setPointerCapture：
+ * 指针捕获后，后面的 click 被重定向到标题栏，按钮自己收不到。
+ * 现在改成「按在 button 上就不开始拖动」，这条用例锁住它。
+ */
+test('按在标题栏按钮上不会开始拖动（减号 / 叉号都必须点得动）', async () => {
+  const { dom, host, sr } = await bootDom({
+    mode: 'season',
+    currentIndex: 0,
+    durations: SEASON_DURATIONS,
+    video: { duration: 200, currentTime: 150 }
+  });
+
+  const fold = sr.getElementById('fold');
+  const mouse = (type, init) => new dom.window.MouseEvent(type, { bubbles: true, ...init });
+
+  fold.dispatchEvent(mouse('pointerdown', { button: 0, clientX: 1200, clientY: 700 }));
+  dom.window.dispatchEvent(mouse('pointermove', { clientX: 400, clientY: 300 }));
+  dom.window.dispatchEvent(mouse('pointerup', {}));
+  assert.equal(host.style.left, '', '按在按钮上不该进入拖动（进入拖动会切到 left 定位）');
+
+  fold.dispatchEvent(mouse('pointerdown', { button: 0, clientX: 1200, clientY: 700 }));
+  fold.click();
+  assert.equal(sr.getElementById('bd').style.display, '', '点减号/加号要真的展开');
+
+  sr.getElementById('close').click();
+  assert.equal(host.style.display, 'none', '点叉号要真的关掉');
+
+  dom.window.close();
+});
+
 
 /**
  * 点卡片不能穿透：卡片是浮在推荐列表上面的独立元素，
@@ -197,13 +279,14 @@ test('点卡片内部不会把点击冒泡给页面', async () => {
   dom.window.document.querySelector('.video-pod__item').click();
   assert.equal(pageClicks, 1, '页面上的监听应当收到普通点击');
 
-  sr.getElementById('pill').click();          // 展开（胶囊自身也不该冒泡）
-  assert.equal(pageClicks, 1, '点胶囊不能冒泡到页面');
+  sr.getElementById('fold').click();           // 展开（标题栏上的按钮也不该冒泡）
+  assert.equal(pageClicks, 1, '点标题栏按钮不能冒泡到页面');
 
   sr.getElementById('sub').click();            // 卡片正文
   sr.getElementById('pct').click();
   sr.getElementById('fill').click();
-  assert.equal(pageClicks, 1, '点卡片正文不能穿透到下面的推荐列表');
+  sr.getElementById('hd').click();             // 收起状态下的标题栏（可拖区）
+  assert.equal(pageClicks, 1, '点卡片正文 / 标题栏不能穿透到下面的推荐列表');
 
   dom.window.close();
 });

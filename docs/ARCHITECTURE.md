@@ -41,17 +41,27 @@
 `src/app.js` 是编排层：决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试），
 持有「正序还是倒序」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
 
-**只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片
-（展开的卡片 + 收起后的胶囊，两个节点常驻，靠 `display` 切换）。
+**只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片。
+收起只是给 `.card` 加一个 `folded` 类、把 `.bd`（内容区）`display:none`，宽度和标题栏都不变；
+关闭则整块 `#bcp-host` 隐藏（只存在内存里，刷新即恢复）。
 页面原有的节点一律不增、不删、不改属性 —— 早期版本会往选集标题里插一个百分比徽标，
 结果是偶尔干扰选集点击，现在已经整段移除。
+
+### 三种状态
+
+| 状态 | 怎么进 | 表现 | 是否持久化 |
+| --- | --- | --- | --- |
+| 展开 | 点 `+` | 标题栏 + 内容区 | 否（每次进页面都是收起） |
+| 收起 | 点 `−`（默认） | 只折叠内容区，标题栏留着：仍可拖动，右侧显示百分比 | 否 |
+| 关闭 | 点 `×` | `#bcp-host` 整块 `display:none`，主循环也不会再把它画回来 | **否**（刷新才回来） |
+
+关闭**故意不写 localStorage**：用户要的是「刷新后它自己回来」。一旦持久化，下次打开 B 站就永远见不到卡片了。
 
 ### 指针事件的两层约定
 
 ```
 #bcp-host   pointer-events:none   ← 透明区域，绝不拦截点击
-  ├─ .card  pointer-events:auto   ← 点卡片就是点卡片
-  └─ .pill  pointer-events:auto   ← 收起后的入口
+  └─ .card  pointer-events:auto   ← 点卡片就是点卡片（收起时同理，标题栏可拖）
 ```
 
 卡片还会在 `pointerdown / mousedown / click / dblclick / contextmenu` 上 `stopPropagation()`：
@@ -196,8 +206,8 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 | 采集 | `tests/collect.test.js` | 状态解析（含 `undefined` 兜底）、合集/多P、缺失时长降级、DOM 兜底 |
 | 计算 | `tests/progress.test.js` | 首集、跳集、无 video、时长换算、越界、播完、倒序合集 |
 | 文案 | `tests/presenter.test.js` | 小数位、倍速标注、1x 隐藏「预计还需」、越界夹取 |
-| 落点 | `tests/placement.test.js` | 干净不动、压面板挪开、胶囊避让、面板优先于播放器、不越视口 |
-| 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**：数字文案、默认收起/展开/收起、点击不冒泡、正序倒序切换与记忆 |
+| 落点 | `tests/placement.test.js` | 干净不动、压面板挪开、收起态（同宽只矮一点）避让、面板优先于播放器、不越视口 |
+| 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**：数字文案、默认收起（只折内容区）/ 展开 / 再收起、`×` 关闭后不复活、按在按钮上不拖动、点击不冒泡、正序倒序切换与记忆 |
 
 测试页面由 `tests/support/page.js` 现场生成，不提交真实页面 HTML
 （体积大，且是人家的页面内容）。结构对应关系见上文第 5 节。

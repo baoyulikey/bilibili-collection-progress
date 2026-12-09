@@ -1,7 +1,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.6.0
+ * 版本 1.7.0
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -916,6 +916,11 @@
    *   宿主容器 pointer-events:none —— 它是一块透明的固定定位区域，绝不拦截点击；
    *   卡片本体 pointer-events:auto —— 点卡片就是点卡片，绝不能穿透到下面的
    *   推荐列表 / 选集列表里去（穿透会让用户「点个进度条就跳走了」）。
+   *
+   * 收起形态的约定（1.7.0 起）：
+   *   收起 = 只折叠**内容区**（.bd），**宽度与展开时完全一样**，标题栏（.hd）留着，
+   *   所以收起后依然能拖、依然能在标题栏右侧看到百分比，也依然点得到 + / ×。
+   *   不要再做成「一张小胶囊」——那既看不清进度，也丢掉了拖动的把手。
    */
   (function (BCP) {
     'use strict';
@@ -927,14 +932,19 @@
     font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;
     pointer-events:auto}
   .card:hover{opacity:1}
-  .hd{display:flex;align-items:center;gap:6px;padding:10px 10px 8px;cursor:grab;pointer-events:auto}
+  .hd{display:flex;align-items:center;gap:4px;padding:9px 8px 9px 10px;cursor:grab;pointer-events:auto}
   .hd:active{cursor:grabbing}
   .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
-  .ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:17px;
-    border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none}
+  .ttl{flex:1;min-width:0;padding-left:2px;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hdpct{flex:none;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--blue);
+    padding:0 4px;white-space:nowrap}
+  .mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:1;
+    border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none;display:flex;align-items:center;justify-content:center}
   .mini:hover{background:#eef0f2;color:#18191c}
-  .bd{padding:0 12px 11px}
+  .mini.close{font-size:16px;line-height:1}
+  .mini.close:hover{background:#ffece8;color:#f0604b}
+  .bd{padding:1px 12px 11px}
+  .card.folded .bd{display:none}
   .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
   .pct span{font-size:30px;line-height:1.05}
   .pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}
@@ -948,30 +958,18 @@
     font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}
   .order:hover{border-color:#00aeec;color:#00aeec}
   .order.on{border-color:#00aeec;color:#00aeec;background:rgba(0,174,236,.08)}
-  /**
-   * 收起后留下的入口：只有一枚极小的胶囊，贴在右下角。
-   * 卡片默认就是收起的 —— 一进页面就把两百多像素的卡片压在视频上，
-   * 那是「挡住内容」，不是「提供信息」。
-   */
-  .pill{display:none;align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;
-    border-radius:13px;background:#fff;border:1px solid #e5e7eb;
-    box-shadow:0 4px 14px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);color:#18191c;
-    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
-    font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;
-    opacity:.72;transition:opacity .18s ease;pointer-events:auto}
-  .pill:hover{opacity:1}
-  .pill .pdot{width:6px;height:6px;border-radius:50%;background:#00aeec;flex:none}
   .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
   .card.dark .ttl,.card.dark .row b{color:#e6e8eb}
   .card.dark .pct span{color:#f4f5f7}
   .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
   .card.dark .bar{background:#31353b}
   .card.dark .row{color:#9aa0a8}
+  .card.dark .hdpct{color:#5ec8f5}
   .card.dark .mini{color:#8b9098}
   .card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}
+  .card.dark .mini.close:hover{background:#3a2427;color:#ff8a75}
   .card.dark .order{border-color:#343941;color:#8b9098}
   .card.dark .order.on{border-color:#00aeec;color:#5ec8f5;background:rgba(0,174,236,.14)}
-  .pill.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb}
   `;
   
     var CARD_HTML = `
@@ -979,9 +977,11 @@
     <div class="hd" id="hd">
       <span class="dot"></span>
       <span class="ttl" id="ttl">合集总进度</span>
-      <button class="mini" id="mini" title="收起（右下角胶囊可再展开）" aria-label="收起">&#8212;</button>
+      <span class="hdpct" id="hd-pct">0.0%</span>
+      <button class="mini" id="fold" title="收起内容（只留标题栏）" aria-label="收起内容" aria-expanded="true">&#8722;</button>
+      <button class="mini close" id="close" title="关闭（刷新页面后才会再出现）" aria-label="关闭">&#215;</button>
     </div>
-    <div class="bd">
+    <div class="bd" id="bd">
       <div class="pct"><span id="pct">0.0</span><em>%</em></div>
       <div class="sub" id="sub">已看 00:00 / 共 00:00</div>
       <div class="bar"><div class="fill" id="fill"></div></div>
@@ -995,7 +995,6 @@
       </div>
     </div>
   </div>
-  <button class="pill" id="pill" title="展开合集总进度"><span class="pdot"></span><span id="pill-pct">0.0%</span></button>
   `;
   
     BCP.styles = {
@@ -1084,10 +1083,15 @@
    * 右下角悬浮卡片。
    *
    * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。
-   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 展开收起，不做任何计算。
+   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 折叠 / 关闭，不做任何计算。
    *
-   * 默认是**收起**状态：只留右下角一枚小胶囊（显示百分比），点它才展开。
-   * 一进页面就铺开一张 250×200 的卡片压在视频上，那是干扰，不是帮助。
+   * 三种状态（别混淆）：
+   *   展开  —— 标题栏 + 内容区，完整卡片
+   *   收起  —— **只折叠内容区**，标题栏原样留着（同宽、可拖、可看到百分比），点 + 展开
+   *   关闭  —— 整块浮层 display:none，本次页面不再出现，刷新才会重新注入
+   *
+   * 默认是收起：一进页面就铺开一张 250×200 的卡片压在视频上，那是干扰，不是帮助；
+   * 但也不能缩成一枚小胶囊 —— 那样既看不清进度，也丢了拖动的把手。
    */
   (function (BCP) {
     'use strict';
@@ -1100,6 +1104,8 @@
     var ANCHOR_RIGHT = 20;       // 默认锚点：右下角
     var ANCHOR_BOTTOM = 20;
     var DRAG_THRESHOLD = 3;      // 位移超过这个值才算「拖过」，否则当成一次点击
+    var ICON_FOLD = '\u2212';    // −
+    var ICON_OPEN = '+';         // +
   
     /**
      * @param {object} options
@@ -1120,7 +1126,8 @@
       var shadow = null;
       var refs = {};
       var dragging = null;
-      var open = false;          // 默认收起
+      var open = false;          // 默认收起（只收内容区）
+      var closed = false;        // 用户点了 ×：本次页面彻底不再出现
       var visible = true;
       var manual = false;        // 用户亲手拖过：位置归用户，不再自动贴右下角
   
@@ -1156,9 +1163,10 @@
         refs = {
           card: shadow.getElementById('card'),
           hd: shadow.getElementById('hd'),
-          mini: shadow.getElementById('mini'),
-          pill: shadow.getElementById('pill'),
-          pillPct: shadow.getElementById('pill-pct'),
+          hdPct: shadow.getElementById('hd-pct'),
+          bd: shadow.getElementById('bd'),
+          fold: shadow.getElementById('fold'),
+          close: shadow.getElementById('close'),
           pct: shadow.getElementById('pct'),
           sub: shadow.getElementById('sub'),
           fill: shadow.getElementById('fill'),
@@ -1171,14 +1179,16 @@
           order: shadow.getElementById('order')
         };
   
-        refs.mini.addEventListener('click', function (e) {
+        // 收起 / 展开：点一下切换。按钮上不挂拖动（见 bindDrag），所以这里一定点得动。
+        refs.fold.addEventListener('click', function (e) {
           e.stopPropagation();
-          setOpen(false);
+          setOpen(!open);
         });
   
-        refs.pill.addEventListener('click', function (e) {
+        // 关闭：整块浮层消失，且这辈子（本次页面）不再回来 —— 只有刷新页面才会重新注入
+        refs.close.addEventListener('click', function (e) {
           e.stopPropagation();
-          setOpen(true);
+          closeCard();
         });
   
         refs.order.addEventListener('click', function (e) {
@@ -1206,11 +1216,9 @@
        */
       function shieldEvents() {
         var types = ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu'];
-        [refs.card, refs.pill].forEach(function (node) {
-          if (!node) return;
-          types.forEach(function (type) {
-            node.addEventListener(type, function (e) { e.stopPropagation(); }, false);
-          });
+        if (!refs.card) return;
+        types.forEach(function (type) {
+          refs.card.addEventListener(type, function (e) { e.stopPropagation(); }, false);
         });
       }
   
@@ -1222,6 +1230,7 @@
        */
       function layout() {
         if (!host || !host.isConnected || dragging) return;
+        if (closed || !visible) return;
   
         var rect = host.getBoundingClientRect();
         if (!rect.width || !rect.height) return;    // 还没布局 / 被隐藏
@@ -1256,6 +1265,14 @@
         handle.addEventListener('pointerdown', function (e) {
           if (e.button !== 0) return;
   
+          // 点在按钮上：直接放弃这次拖动。
+          // 否则一旦在这里 setPointerCapture，后续的 click 会被重定向到标题栏，
+          // 按钮就「点了没反应」—— 1.6.0 的减号点不动就是这个原因。
+          // 顺带一提，这里干脆不再用 setPointerCapture：window 上已经有 move/up 监听，
+          // 指针移出卡片照样跟得住，还省掉一层重定向的坑。
+          var target = e.target;
+          if (target && target.closest && target.closest('button')) return;
+  
           var rect = host.getBoundingClientRect();
           dragging = {
             dx: e.clientX - rect.left,
@@ -1271,12 +1288,9 @@
           host.style.left = rect.left + 'px';
           host.style.top = rect.top + 'px';
   
-          // 指针移出卡片后也要继续跟随，所以监听挂在 window 上；
-          // setPointerCapture 在 Shadow DOM 里不总是生效，不能只依赖它。
           window.addEventListener('pointermove', onDragMove);
           window.addEventListener('pointerup', onDragEnd);
           window.addEventListener('pointercancel', onDragEnd);
-          try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 老内核忽略 */ }
         });
       }
   
@@ -1319,36 +1333,51 @@
         positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
       }
   
-      /* ---------------- 展开 / 收起 ---------------- */
+      /* ---------------- 展开 / 收起 / 关闭 ---------------- */
   
       function applyOpen() {
         if (!refs.card) return;
-        refs.card.style.display = open ? '' : 'none';
-        refs.pill.style.display = open ? 'none' : 'inline-flex';
+  
+        // 收起只是把内容区藏起来：宽度不变、标题栏不动、依然能拖
+        refs.card.classList.toggle('folded', !open);
+        refs.bd.style.display = open ? '' : 'none';
+        refs.hdPct.style.display = open ? 'none' : '';
+        refs.fold.textContent = open ? ICON_FOLD : ICON_OPEN;
+        refs.fold.title = open ? '收起内容（只留标题栏）' : '展开内容';
+        refs.fold.setAttribute('aria-label', open ? '收起内容' : '展开内容');
+        refs.fold.setAttribute('aria-expanded', open ? 'true' : 'false');
       }
   
-      /**
-       * @param {boolean} next true = 展开，false = 收起成胶囊
-       */
+      /** @param {boolean} next true = 展开，false = 收起（只收内容区） */
       function setOpen(next) {
         var value = !!next;
         if (value === open) return;
   
         open = value;
         applyOpen();
-        if (!manual) resetAnchor();    // 展开和收起的尺寸差很多，重新贴回右下角再算避让
-        layout();
+        layout();                  // 高度变了，重新算一次落点
         onToggle(open);
       }
   
       /** 整块显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
       function applyVisibility() {
         if (!host) return;
-        host.style.display = visible ? '' : 'none';
+        host.style.display = (visible && !closed) ? '' : 'none';
       }
   
       function setVisible(next) {
         visible = !!next;
+        applyVisibility();
+      }
+  
+      /**
+       * 点 × 之后的关闭：只是本次页面内隐藏。
+       * **不写 localStorage** —— 用户的要求是「只有刷新页面它才重新出来」，
+       * 一旦持久化，下次打开 B 站也见不到卡片了，那才是真找不回来。
+       */
+      function closeCard() {
+        if (closed) return;
+        closed = true;
         applyVisibility();
       }
   
@@ -1371,13 +1400,12 @@
         refs.order.textContent = vm.orderText;
         refs.order.classList.toggle('on', !!vm.reversed);
   
-        // 收起时，胶囊上的百分比仍要跟着走
-        if (refs.pillPct) refs.pillPct.textContent = vm.percentText;
+        // 收起状态下看不到内容区，百分比就靠标题栏这一枚小字跟着走
+        if (refs.hdPct) refs.hdPct.textContent = vm.percentText;
       }
   
       function setDark(isDark) {
         if (refs.card) refs.card.classList.toggle('dark', !!isDark);
-        if (refs.pill) refs.pill.classList.toggle('dark', !!isDark);
       }
   
       function isMounted() {
@@ -1392,7 +1420,8 @@
         setDark: setDark,
         setVisible: setVisible,
         isMounted: isMounted,
-        isOpen: function () { return open; }
+        isOpen: function () { return open; },
+        isClosed: function () { return closed; }
       };
     }
   

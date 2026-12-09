@@ -9,6 +9,11 @@
  *   宿主容器 pointer-events:none —— 它是一块透明的固定定位区域，绝不拦截点击；
  *   卡片本体 pointer-events:auto —— 点卡片就是点卡片，绝不能穿透到下面的
  *   推荐列表 / 选集列表里去（穿透会让用户「点个进度条就跳走了」）。
+ *
+ * 收起形态的约定（1.7.0 起）：
+ *   收起 = 只折叠**内容区**（.bd），**宽度与展开时完全一样**，标题栏（.hd）留着，
+ *   所以收起后依然能拖、依然能在标题栏右侧看到百分比，也依然点得到 + / ×。
+ *   不要再做成「一张小胶囊」——那既看不清进度，也丢掉了拖动的把手。
  */
 (function (BCP) {
   'use strict';
@@ -20,14 +25,19 @@
   font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;
   pointer-events:auto}
 .card:hover{opacity:1}
-.hd{display:flex;align-items:center;gap:6px;padding:10px 10px 8px;cursor:grab;pointer-events:auto}
+.hd{display:flex;align-items:center;gap:4px;padding:9px 8px 9px 10px;cursor:grab;pointer-events:auto}
 .hd:active{cursor:grabbing}
 .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
-.ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:17px;
-  border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none}
+.ttl{flex:1;min-width:0;padding-left:2px;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hdpct{flex:none;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--blue);
+  padding:0 4px;white-space:nowrap}
+.mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:1;
+  border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none;display:flex;align-items:center;justify-content:center}
 .mini:hover{background:#eef0f2;color:#18191c}
-.bd{padding:0 12px 11px}
+.mini.close{font-size:16px;line-height:1}
+.mini.close:hover{background:#ffece8;color:#f0604b}
+.bd{padding:1px 12px 11px}
+.card.folded .bd{display:none}
 .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
 .pct span{font-size:30px;line-height:1.05}
 .pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}
@@ -41,30 +51,18 @@
   font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}
 .order:hover{border-color:#00aeec;color:#00aeec}
 .order.on{border-color:#00aeec;color:#00aeec;background:rgba(0,174,236,.08)}
-/**
- * 收起后留下的入口：只有一枚极小的胶囊，贴在右下角。
- * 卡片默认就是收起的 —— 一进页面就把两百多像素的卡片压在视频上，
- * 那是「挡住内容」，不是「提供信息」。
- */
-.pill{display:none;align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;
-  border-radius:13px;background:#fff;border:1px solid #e5e7eb;
-  box-shadow:0 4px 14px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);color:#18191c;
-  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
-  font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;
-  opacity:.72;transition:opacity .18s ease;pointer-events:auto}
-.pill:hover{opacity:1}
-.pill .pdot{width:6px;height:6px;border-radius:50%;background:#00aeec;flex:none}
 .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
 .card.dark .ttl,.card.dark .row b{color:#e6e8eb}
 .card.dark .pct span{color:#f4f5f7}
 .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
 .card.dark .bar{background:#31353b}
 .card.dark .row{color:#9aa0a8}
+.card.dark .hdpct{color:#5ec8f5}
 .card.dark .mini{color:#8b9098}
 .card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}
+.card.dark .mini.close:hover{background:#3a2427;color:#ff8a75}
 .card.dark .order{border-color:#343941;color:#8b9098}
 .card.dark .order.on{border-color:#00aeec;color:#5ec8f5;background:rgba(0,174,236,.14)}
-.pill.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb}
 `;
 
   var CARD_HTML = `
@@ -72,9 +70,11 @@
   <div class="hd" id="hd">
     <span class="dot"></span>
     <span class="ttl" id="ttl">合集总进度</span>
-    <button class="mini" id="mini" title="收起（右下角胶囊可再展开）" aria-label="收起">&#8212;</button>
+    <span class="hdpct" id="hd-pct">0.0%</span>
+    <button class="mini" id="fold" title="收起内容（只留标题栏）" aria-label="收起内容" aria-expanded="true">&#8722;</button>
+    <button class="mini close" id="close" title="关闭（刷新页面后才会再出现）" aria-label="关闭">&#215;</button>
   </div>
-  <div class="bd">
+  <div class="bd" id="bd">
     <div class="pct"><span id="pct">0.0</span><em>%</em></div>
     <div class="sub" id="sub">已看 00:00 / 共 00:00</div>
     <div class="bar"><div class="fill" id="fill"></div></div>
@@ -88,7 +88,6 @@
     </div>
   </div>
 </div>
-<button class="pill" id="pill" title="展开合集总进度"><span class="pdot"></span><span id="pill-pct">0.0%</span></button>
 `;
 
   BCP.styles = {
