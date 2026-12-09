@@ -2,7 +2,7 @@
  * 右下角悬浮卡片。
  *
  * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。
- * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 收起，不做任何计算。
+ * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 关闭，不做任何计算。
  */
 (function (BCP) {
   'use strict';
@@ -22,20 +22,22 @@
    * @param {object} options
    * @param {string} options.hostId            挂载点 id
    * @param {{load:Function, save:Function}} options.positionStore  位置持久化
-   * @param {Function} options.onToggle        点收起按钮时回调
+   * @param {Function} options.onClose         点右上角 × 时回调（整卡关闭）
+   * @param {Function} options.onRestore       点右下角小胶囊时回调（恢复显示）
    * @param {Function} [options.obstacleRect]  返回要避开的矩形（选集面板），null 表示没有
    */
   function createCard(options) {
     var hostId = options.hostId;
     var positionStore = options.positionStore;
-    var onToggle = options.onToggle || function () { };
+    var onClose = options.onClose || function () { };
+    var onRestore = options.onRestore || function () { };
     var obstacleRect = options.obstacleRect || function () { return null; };
 
     var host = null;
     var shadow = null;
     var refs = {};
     var dragging = null;
-    var openState = true;
+    var hiddenState = false;
     var visible = true;
 
     function mount() {
@@ -65,8 +67,9 @@
       refs = {
         card: shadow.getElementById('card'),
         hd: shadow.getElementById('hd'),
-        tg: shadow.getElementById('tg'),
-        ttl: shadow.getElementById('ttl'),
+        close: shadow.getElementById('close'),
+        pill: shadow.getElementById('pill'),
+        pillPct: shadow.getElementById('pill-pct'),
         pct: shadow.getElementById('pct'),
         sub: shadow.getElementById('sub'),
         fill: shadow.getElementById('fill'),
@@ -78,13 +81,18 @@
         need: shadow.getElementById('need')
       };
 
-      refs.tg.addEventListener('click', function (e) {
+      refs.close.addEventListener('click', function (e) {
         e.stopPropagation();
-        onToggle();
+        onClose();
+      });
+
+      refs.pill.addEventListener('click', function (e) {
+        e.stopPropagation();
+        onRestore();
       });
 
       bindDrag();
-      applyOpen();
+      applyHidden();
       applyVisibility();
       avoidObstacle();
 
@@ -175,10 +183,14 @@
       positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
     }
 
-    function applyOpen() {
+    /**
+     * 关闭 / 恢复整张卡片。
+     * 关闭时卡片整块 none，右下角换成一枚只显示百分比的小胶囊 —— 否则关掉就再也没有入口叫回来。
+     */
+    function applyHidden() {
       if (!refs.card) return;
-      refs.card.classList.toggle('mini', !openState);
-      refs.tg.textContent = openState ? '−' : '+';
+      refs.card.style.display = hiddenState ? 'none' : '';
+      refs.pill.style.display = hiddenState ? 'inline-flex' : 'none';
     }
 
     /** 整块卡片显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
@@ -192,10 +204,10 @@
       applyVisibility();
     }
 
-    /** 展开 / 收起（状态由调用方持有，这里只负责渲染） */
-    function setOpen(open) {
-      openState = !!open;
-      applyOpen();
+    /** 关闭状态由调用方持有并持久化，这里只负责渲染 */
+    function setHidden(next) {
+      hiddenState = !!next;
+      applyHidden();
     }
 
     /** @param {object} vm presenter.toViewModel() 的结果 */
@@ -213,11 +225,13 @@
       refs.need.textContent = vm.needText;
       // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
       refs.needRow.style.display = vm.showNeed ? '' : 'none';
-      refs.ttl.textContent = vm.titleText;
+      // 卡片关闭时，胶囊上的百分比仍要跟着走
+      if (refs.pillPct) refs.pillPct.textContent = vm.percentText;
     }
 
     function setDark(isDark) {
       if (refs.card) refs.card.classList.toggle('dark', !!isDark);
+      if (refs.pill) refs.pill.classList.toggle('dark', !!isDark);
     }
 
     function isMounted() {
@@ -227,7 +241,7 @@
     return {
       mount: mount,
       paint: paint,
-      setOpen: setOpen,
+      setHidden: setHidden,
       setDark: setDark,
       setVisible: setVisible,
       isMounted: isMounted

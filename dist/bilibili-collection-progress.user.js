@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      1.4.2
+// @version      1.5.0
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -17,7 +17,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.4.2
+ * 版本 1.5.0
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -808,9 +808,9 @@
   .hd:active{cursor:grabbing}
   .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
   .ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tg{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:18px;
-    border-radius:6px;cursor:pointer;padding:0;font-family:inherit}
-  .tg:hover{background:#f1f2f3;color:#18191c}
+  .close{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:16px;line-height:17px;
+    border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none}
+  .close:hover{background:#fdecec;color:#f56c6c}
   .bd{padding:0 12px 11px}
   .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
   .pct span{font-size:30px;line-height:1.05}
@@ -821,17 +821,27 @@
   .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
   .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
   .ft{margin-top:7px;font-size:10.5px;color:#c9ced6}
-  .card.mini{width:auto;max-width:190px}
-  .card.mini .bd{display:none}
-  .card.mini .hd{padding:7px 10px}
+  /**
+   * 关闭后留下的恢复入口：只有一枚极小的胶囊，贴在右下角。
+   * 不这么做的话，卡片关掉就再也没有入口能叫回来（除非去清浏览器的 localStorage）。
+   */
+  .pill{position:fixed;right:14px;bottom:14px;display:none;align-items:center;gap:5px;
+    height:26px;padding:0 10px 0 8px;border-radius:13px;background:#fff;border:1px solid #e5e7eb;
+    box-shadow:0 4px 14px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);color:#18191c;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;
+    opacity:.7;transition:opacity .18s ease;pointer-events:auto}
+  .pill:hover{opacity:1}
+  .pill .pdot{width:6px;height:6px;border-radius:50%;background:#00aeec;flex:none}
   .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
   .card.dark .ttl,.card.dark .row b{color:#e6e8eb}
   .card.dark .pct span{color:#f4f5f7}
   .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
   .card.dark .bar{background:#31353b}
   .card.dark .row{color:#9aa0a8}
-  .card.dark .tg{color:#8b9098}
-  .card.dark .tg:hover{background:#2a2d32;color:#e6e8eb}
+  .card.dark .close{color:#8b9098}
+  .card.dark .close:hover{background:#3a2426;color:#ff8a80}
+  .pill.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb}
   `;
   
     var CARD_HTML = `
@@ -839,7 +849,7 @@
     <div class="hd" id="hd">
       <span class="dot"></span>
       <span class="ttl" id="ttl">合集总进度</span>
-      <button class="tg" id="tg" title="收起 / 展开">−</button>
+      <button class="close" id="close" title="关闭卡片（右下角小胶囊可恢复）">×</button>
     </div>
     <div class="bd">
       <div class="pct"><span id="pct">0.0</span><em>%</em></div>
@@ -852,6 +862,7 @@
       <div class="ft">按累计时长计算 · 按住标题可拖动</div>
     </div>
   </div>
+  <button class="pill" id="pill" title="展开合集总进度"><span class="pdot"></span><span id="pill-pct">0.0%</span></button>
   `;
   
     BCP.styles = {
@@ -884,11 +895,8 @@
   
     /**
      * @param {object} stats      progress.compute() 的结果
-     * @param {{open:boolean}} options  面板是否展开
      */
-    function toViewModel(stats, options) {
-      var open = !options || options.open !== false;
-  
+    function toViewModel(stats) {
       var rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
       var isFullSpeed = Math.abs(rate - 1) <= 0.01;
   
@@ -926,13 +934,8 @@
         needText: needText,
         /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
         showNeed: !isFullSpeed,
-        /** 1x 时不啰嗦，直接叫「预计还需」；非 1x 把倍速写进标签，免得用户以为算错 */
-        needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
-  
-        /** 收起状态时标题也带上百分比，免得看不到数 */
-        titleText: open ? '合集总进度' : '合集 ' + percentText,
-  
-        isOpen: open
+        /** 1x 时把倍速写进标签，免得用户以为算错 */
+        needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计'
       };
     }
   
@@ -944,7 +947,7 @@
    * 右下角悬浮卡片。
    *
    * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。
-   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 收起，不做任何计算。
+   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 关闭，不做任何计算。
    */
   (function (BCP) {
     'use strict';
@@ -964,20 +967,22 @@
      * @param {object} options
      * @param {string} options.hostId            挂载点 id
      * @param {{load:Function, save:Function}} options.positionStore  位置持久化
-     * @param {Function} options.onToggle        点收起按钮时回调
+     * @param {Function} options.onClose         点右上角 × 时回调（整卡关闭）
+     * @param {Function} options.onRestore       点右下角小胶囊时回调（恢复显示）
      * @param {Function} [options.obstacleRect]  返回要避开的矩形（选集面板），null 表示没有
      */
     function createCard(options) {
       var hostId = options.hostId;
       var positionStore = options.positionStore;
-      var onToggle = options.onToggle || function () { };
+      var onClose = options.onClose || function () { };
+      var onRestore = options.onRestore || function () { };
       var obstacleRect = options.obstacleRect || function () { return null; };
   
       var host = null;
       var shadow = null;
       var refs = {};
       var dragging = null;
-      var openState = true;
+      var hiddenState = false;
       var visible = true;
   
       function mount() {
@@ -1007,8 +1012,9 @@
         refs = {
           card: shadow.getElementById('card'),
           hd: shadow.getElementById('hd'),
-          tg: shadow.getElementById('tg'),
-          ttl: shadow.getElementById('ttl'),
+          close: shadow.getElementById('close'),
+          pill: shadow.getElementById('pill'),
+          pillPct: shadow.getElementById('pill-pct'),
           pct: shadow.getElementById('pct'),
           sub: shadow.getElementById('sub'),
           fill: shadow.getElementById('fill'),
@@ -1020,13 +1026,18 @@
           need: shadow.getElementById('need')
         };
   
-        refs.tg.addEventListener('click', function (e) {
+        refs.close.addEventListener('click', function (e) {
           e.stopPropagation();
-          onToggle();
+          onClose();
+        });
+  
+        refs.pill.addEventListener('click', function (e) {
+          e.stopPropagation();
+          onRestore();
         });
   
         bindDrag();
-        applyOpen();
+        applyHidden();
         applyVisibility();
         avoidObstacle();
   
@@ -1117,10 +1128,14 @@
         positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
       }
   
-      function applyOpen() {
+      /**
+       * 关闭 / 恢复整张卡片。
+       * 关闭时卡片整块 none，右下角换成一枚只显示百分比的小胶囊 —— 否则关掉就再也没有入口叫回来。
+       */
+      function applyHidden() {
         if (!refs.card) return;
-        refs.card.classList.toggle('mini', !openState);
-        refs.tg.textContent = openState ? '−' : '+';
+        refs.card.style.display = hiddenState ? 'none' : '';
+        refs.pill.style.display = hiddenState ? 'inline-flex' : 'none';
       }
   
       /** 整块卡片显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
@@ -1134,10 +1149,10 @@
         applyVisibility();
       }
   
-      /** 展开 / 收起（状态由调用方持有，这里只负责渲染） */
-      function setOpen(open) {
-        openState = !!open;
-        applyOpen();
+      /** 关闭状态由调用方持有并持久化，这里只负责渲染 */
+      function setHidden(next) {
+        hiddenState = !!next;
+        applyHidden();
       }
   
       /** @param {object} vm presenter.toViewModel() 的结果 */
@@ -1155,11 +1170,13 @@
         refs.need.textContent = vm.needText;
         // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
         refs.needRow.style.display = vm.showNeed ? '' : 'none';
-        refs.ttl.textContent = vm.titleText;
+        // 卡片关闭时，胶囊上的百分比仍要跟着走
+        if (refs.pillPct) refs.pillPct.textContent = vm.percentText;
       }
   
       function setDark(isDark) {
         if (refs.card) refs.card.classList.toggle('dark', !!isDark);
+        if (refs.pill) refs.pill.classList.toggle('dark', !!isDark);
       }
   
       function isMounted() {
@@ -1169,7 +1186,7 @@
       return {
         mount: mount,
         paint: paint,
-        setOpen: setOpen,
+        setHidden: setHidden,
         setDark: setDark,
         setVisible: setVisible,
         isMounted: isMounted
@@ -1186,7 +1203,7 @@
    * 设计上这里只做三件事：  
    *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）  
    *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染  
-   *   3. 维护「展开状态」「夜间模式」这类跨模块的小状态  
+   *   3. 维护「关闭状态」「夜间模式」这类跨模块的小状态  
    */  
   (function (BCP) {  
     'use strict';  
@@ -1198,7 +1215,7 @@
     var presenter = BCP.presenter;  
     var cardFactory = BCP.card;  
     
-    var STORAGE_KEYS = { open: 'bcp.open', position: 'bcp.pos' };  
+    var STORAGE_KEYS = { hidden: 'bcp.hidden', position: 'bcp.pos' };  
     var DOM_IDS = { host: 'bcp-host' };  
     
     var TICK_INTERVAL = 800;        // 主循环间隔（ms）  
@@ -1213,7 +1230,7 @@
     var missTicks = 0;  
     var lastHref = location.href;  
     var darkState = null;  
-    var open = util.readStorage(STORAGE_KEYS.open) !== '0';  
+    var hidden = util.readStorage(STORAGE_KEYS.hidden) === '1';  
     var timer = null;  
     
     var positionStore = {  
@@ -1235,17 +1252,20 @@
       hostId: DOM_IDS.host,  
       positionStore: positionStore,  
       obstacleRect: collect.panelRect,  
-      onToggle: function () { setOpen(!open); }  
+      onClose: function () { setHidden(true); },  
+      onRestore: function () { setHidden(false); }  
     });  
     
     /* ---------------- 状态 ---------------- */  
     
-    function setOpen(next) {  
-      open = !!next;  
-      util.writeStorage(STORAGE_KEYS.open, open ? '1' : '0');  
-      card.setOpen(open);  
-      paint();  
-      if (open) card.mount();  
+    function setHidden(next) {  
+      hidden = !!next;  
+      util.writeStorage(STORAGE_KEYS.hidden, hidden ? '1' : '0');  
+      card.setHidden(hidden);  
+      if (!hidden) {  
+        card.mount();  
+        paint();  
+      }  
     }  
     
     /* ---------------- 取数据 ---------------- */  
@@ -1262,7 +1282,7 @@
       model = next;  
       missTicks = 0;  
       card.mount();  
-      card.setOpen(open);  
+      card.setHidden(hidden);  
       card.setVisible(true);  
       paint();  
     }  
@@ -1280,7 +1300,7 @@
     function paint() {  
       if (!model || !card.isMounted()) return;  
     
-      var vm = presenter.toViewModel(progress.compute(model), { open: open });  
+      var vm = presenter.toViewModel(progress.compute(model));  
       card.paint(vm);  
       updateTheme();  
     }  
@@ -1321,7 +1341,7 @@
     }  
     
     function start() {  
-      card.setOpen(open);  
+      card.setHidden(hidden);  
     
       timer = setInterval(function () {  
         try { tick(); } catch (e) { /* 绝不打断页面 */ }  
@@ -1343,7 +1363,7 @@
       start: start,  
       stop: stop,  
       buildModel: buildModel,  
-      setOpen: setOpen  
+      setHidden: setHidden  
     };  
   })(__BCP__);
   __BCP__.app.start();

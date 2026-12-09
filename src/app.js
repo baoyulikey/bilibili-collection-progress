@@ -4,7 +4,7 @@
  * 设计上这里只做三件事：
  *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）
  *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染
- *   3. 维护「展开状态」「夜间模式」这类跨模块的小状态
+ *   3. 维护「关闭状态」「夜间模式」这类跨模块的小状态
  */
 (function (BCP) {
   'use strict';
@@ -16,7 +16,7 @@
   var presenter = BCP.presenter;
   var cardFactory = BCP.card;
 
-  var STORAGE_KEYS = { open: 'bcp.open', position: 'bcp.pos' };
+  var STORAGE_KEYS = { hidden: 'bcp.hidden', position: 'bcp.pos' };
   var DOM_IDS = { host: 'bcp-host' };
 
   var TICK_INTERVAL = 800;        // 主循环间隔（ms）
@@ -31,7 +31,7 @@
   var missTicks = 0;
   var lastHref = location.href;
   var darkState = null;
-  var open = util.readStorage(STORAGE_KEYS.open) !== '0';
+  var hidden = util.readStorage(STORAGE_KEYS.hidden) === '1';
   var timer = null;
 
   var positionStore = {
@@ -53,17 +53,20 @@
     hostId: DOM_IDS.host,
     positionStore: positionStore,
     obstacleRect: collect.panelRect,
-    onToggle: function () { setOpen(!open); }
+    onClose: function () { setHidden(true); },
+    onRestore: function () { setHidden(false); }
   });
 
   /* ---------------- 状态 ---------------- */
 
-  function setOpen(next) {
-    open = !!next;
-    util.writeStorage(STORAGE_KEYS.open, open ? '1' : '0');
-    card.setOpen(open);
-    paint();
-    if (open) card.mount();
+  function setHidden(next) {
+    hidden = !!next;
+    util.writeStorage(STORAGE_KEYS.hidden, hidden ? '1' : '0');
+    card.setHidden(hidden);
+    if (!hidden) {
+      card.mount();
+      paint();
+    }
   }
 
   /* ---------------- 取数据 ---------------- */
@@ -80,7 +83,7 @@
     model = next;
     missTicks = 0;
     card.mount();
-    card.setOpen(open);
+    card.setHidden(hidden);
     card.setVisible(true);
     paint();
   }
@@ -98,7 +101,7 @@
   function paint() {
     if (!model || !card.isMounted()) return;
 
-    var vm = presenter.toViewModel(progress.compute(model), { open: open });
+    var vm = presenter.toViewModel(progress.compute(model));
     card.paint(vm);
     updateTheme();
   }
@@ -139,7 +142,7 @@
   }
 
   function start() {
-    card.setOpen(open);
+    card.setHidden(hidden);
 
     timer = setInterval(function () {
       try { tick(); } catch (e) { /* 绝不打断页面 */ }
@@ -161,6 +164,6 @@
     start: start,
     stop: stop,
     buildModel: buildModel,
-    setOpen: setOpen
+    setHidden: setHidden
   };
 })(__BCP__);

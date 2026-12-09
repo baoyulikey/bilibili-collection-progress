@@ -63,7 +63,9 @@ async function runPage(options) {
     need: text('need'),
     // 'none' = 这一行被整行收起（1x 倍速时与「剩余时长」重复）
     needRowDisplay: host.shadowRoot.getElementById('need-row').style.display,
-    title: text('ttl')
+    cardDisplay: host.shadowRoot.getElementById('card').style.display,
+    pillDisplay: host.shadowRoot.getElementById('pill').style.display,
+    pillText: text('pill-pct')
   };
 
   // 脚本里有 setInterval 主循环，关掉 jsdom 才会让测试进程退出
@@ -135,6 +137,40 @@ test('重复注入只渲染一份（扩展版与油猴版共存保护）', async
   await new Promise((resolve) => setTimeout(resolve, 900));
 
   assert.equal(dom.window.document.querySelectorAll('#bcp-host').length, 1);
+  dom.window.close();
+});
+
+/**
+ * 关闭 / 恢复：× 关掉整张卡片，右下角留一枚小胶囊，点它回来。
+ * 这一段是用户明确要求的行为：原来的「− 收起成小条」他觉得没用，换成真正的关闭。
+ */
+test('点右上角 × 关闭后只剩一枚小胶囊，点胶囊恢复', async () => {
+  const html = page.buildPage({ mode: 'season', currentIndex: 0, durations: SEASON_DURATIONS });
+  const dom = page.createDom(html);
+  page.attachVideo(dom.window.document, { duration: 200, currentTime: 150 });
+  dom.window.eval(loadBundle());
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+
+  const host = dom.window.document.getElementById('bcp-host');
+  const sr = host.shadowRoot;
+  const card = sr.getElementById('card');
+  const pill = sr.getElementById('pill');
+
+  // 初始：卡片在、胶囊不在
+  assert.notEqual(card.style.display, 'none');
+  assert.equal(pill.style.display, 'none');
+
+  sr.getElementById('close').click();
+  assert.equal(card.style.display, 'none', '关闭后整张卡片必须消失');
+  assert.equal(pill.style.display, 'inline-flex', '关闭后必须留下恢复入口');
+  assert.equal(sr.getElementById('pill-pct').textContent, '15.3%', '胶囊上仍要显示百分比');
+  assert.equal(dom.window.localStorage.getItem('bcp.hidden'), '1', '关闭状态要记住，刷新后也不冒出来');
+
+  pill.click();
+  assert.notEqual(card.style.display, 'none', '点胶囊后卡片回来');
+  assert.equal(pill.style.display, 'none', '恢复后胶囊自己收起');
+  assert.equal(dom.window.localStorage.getItem('bcp.hidden'), '0');
+
   dom.window.close();
 });
 

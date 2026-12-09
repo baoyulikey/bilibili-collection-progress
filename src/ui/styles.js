@@ -19,9 +19,9 @@
 .hd:active{cursor:grabbing}
 .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
 .ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tg{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:18px;
-  border-radius:6px;cursor:pointer;padding:0;font-family:inherit}
-.tg:hover{background:#f1f2f3;color:#18191c}
+.close{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:16px;line-height:17px;
+  border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none}
+.close:hover{background:#fdecec;color:#f56c6c}
 .bd{padding:0 12px 11px}
 .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
 .pct span{font-size:30px;line-height:1.05}
@@ -32,17 +32,27 @@
 .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
 .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
 .ft{margin-top:7px;font-size:10.5px;color:#c9ced6}
-.card.mini{width:auto;max-width:190px}
-.card.mini .bd{display:none}
-.card.mini .hd{padding:7px 10px}
+/**
+ * 关闭后留下的恢复入口：只有一枚极小的胶囊，贴在右下角。
+ * 不这么做的话，卡片关掉就再也没有入口能叫回来（除非去清浏览器的 localStorage）。
+ */
+.pill{position:fixed;right:14px;bottom:14px;display:none;align-items:center;gap:5px;
+  height:26px;padding:0 10px 0 8px;border-radius:13px;background:#fff;border:1px solid #e5e7eb;
+  box-shadow:0 4px 14px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);color:#18191c;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;
+  opacity:.7;transition:opacity .18s ease;pointer-events:auto}
+.pill:hover{opacity:1}
+.pill .pdot{width:6px;height:6px;border-radius:50%;background:#00aeec;flex:none}
 .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
 .card.dark .ttl,.card.dark .row b{color:#e6e8eb}
 .card.dark .pct span{color:#f4f5f7}
 .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
 .card.dark .bar{background:#31353b}
 .card.dark .row{color:#9aa0a8}
-.card.dark .tg{color:#8b9098}
-.card.dark .tg:hover{background:#2a2d32;color:#e6e8eb}
+.card.dark .close{color:#8b9098}
+.card.dark .close:hover{background:#3a2426;color:#ff8a80}
+.pill.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb}
 `;
 
   var CARD_HTML = `
@@ -50,7 +60,7 @@
   <div class="hd" id="hd">
     <span class="dot"></span>
     <span class="ttl" id="ttl">合集总进度</span>
-    <button class="tg" id="tg" title="收起 / 展开">−</button>
+    <button class="close" id="close" title="关闭卡片（右下角小胶囊可恢复）">×</button>
   </div>
   <div class="bd">
     <div class="pct"><span id="pct">0.0</span><em>%</em></div>
@@ -63,6 +73,7 @@
     <div class="ft">按累计时长计算 · 按住标题可拖动</div>
   </div>
 </div>
+<button class="pill" id="pill" title="展开合集总进度"><span class="pdot"></span><span id="pill-pct">0.0%</span></button>
 `;
 
   BCP.styles = {

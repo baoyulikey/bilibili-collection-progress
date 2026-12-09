@@ -28,18 +28,18 @@
                                    ▼
                    ┌──────────────────────────────┐
                    │ 3. 文案  src/ui/presenter.js │
-                   │  toViewModel(stats, {open})  │
+                   │  toViewModel(stats)          │
                    └───────────────┬──────────────┘
                                    │ vm = { percentText, summaryText, ... }
                                    ▼
                       ┌──────────────────────────────┐
                       │ 4. 渲染  src/ui/card.js      │
-                      │ Shadow DOM + 拖动 + 避让      │
+                      │ Shadow DOM + 拖动 + 关闭/避让 │
                       └──────────────────────────────┘
 ```
 
 `src/app.js` 是编排层：决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试），
-持有「展开状态」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
+持有「关闭状态」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
 
 **只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片。
 页面原有的节点一律不增、不删、不改属性 —— 早期版本会往选集标题里插一个百分比徽标，
@@ -148,7 +148,7 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 | 纯函数 | `tests/duration.test.js` | 时长/百分比的边界值 |
 | 采集 | `tests/collect.test.js` | 状态解析（含 `undefined` 兜底）、合集/多P、缺失时长降级、DOM 兜底 |
 | 计算 | `tests/progress.test.js` | 首集、跳集、无 video、时长换算、越界、播完 |
-| 文案 | `tests/presenter.test.js` | 小数位、倍速标注、收起标题、越界夹取 |
+| 文案 | `tests/presenter.test.js` | 小数位、倍速标注、1x 隐藏「预计还需」、越界夹取 |
 | 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**，断言界面上真正显示的字符串 |
 
 测试页面由 `tests/support/page.js` 现场生成，不提交真实页面 HTML

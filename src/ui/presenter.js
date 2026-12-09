@@ -21,11 +21,8 @@
 
   /**
    * @param {object} stats      progress.compute() 的结果
-   * @param {{open:boolean}} options  面板是否展开
    */
-  function toViewModel(stats, options) {
-    var open = !options || options.open !== false;
-
+  function toViewModel(stats) {
     var rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
     var isFullSpeed = Math.abs(rate - 1) <= 0.01;
 
@@ -63,13 +60,8 @@
       needText: needText,
       /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
       showNeed: !isFullSpeed,
-      /** 1x 时不啰嗦，直接叫「预计还需」；非 1x 把倍速写进标签，免得用户以为算错 */
-      needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
-
-      /** 收起状态时标题也带上百分比，免得看不到数 */
-      titleText: open ? '合集总进度' : '合集 ' + percentText,
-
-      isOpen: open
+      /** 1x 时把倍速写进标签，免得用户以为算错 */
+      needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计'
     };
   }
 
