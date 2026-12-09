@@ -374,3 +374,76 @@ test('注入后不改动页面原有 DOM，宿主容器对点击透明', async (
 
   dom.window.close();
 });
+
+/**
+ * 拖动松手后，位置必须归用户。
+ *
+ * 1.7.0 的 bug：松手时还会跑一次自动避让，用户把卡片放到播放器 / 选集面板上方，
+ * 松手瞬间就被「扔」到候选角落（左下角或右下角）—— 看起来像瞬移、像闪现。
+ * 现在改成：拖过 = 手动模式，只夹回视口，绝不再避让；后续 tick 也不动。
+ */
+test('拖动松手后位置归用户：不会被避让扔到角落，后续 tick 也不动', async () => {
+  const { dom, host, sr } = await bootDom({
+    mode: 'season',
+    currentIndex: 0,
+    durations: SEASON_DURATIONS,
+    video: { duration: 200, currentTime: 150 }
+  }, 900);
+
+  const W = dom.window.innerWidth;
+  const H = dom.window.innerHeight;
+  const CARD_W = 252;
+  const CARD_H = 40;
+
+  // jsdom 里所有 getBoundingClientRect 都是 0，这里给出可控的矩形：
+  // 播放器铺满大半个页面，保证「拖到中间」一定与障碍物相交（旧代码正是在这里触发避让）。
+  const player = dom.window.document.getElementById('bilibili-player');
+  player.getBoundingClientRect = () => ({
+    left: 0, top: 60, width: W, height: H - 100,
+    right: W, bottom: H - 40, x: 0, y: 60
+  });
+
+  // host 的矩形跟着内联样式走，拖动与断言才对得上
+  host.getBoundingClientRect = () => {
+    const left = parseFloat(host.style.left);
+    const top = parseFloat(host.style.top);
+    const l = Number.isFinite(left) ? left : W - 20 - CARD_W;   // 默认右下角锚点
+    const t = Number.isFinite(top) ? top : H - 20 - CARD_H;
+    return {
+      left: l, top: t, width: CARD_W, height: CARD_H,
+      right: l + CARD_W, bottom: t + CARD_H, x: l, y: t
+    };
+  };
+
+  const hd = sr.getElementById('hd');
+  const mouse = (type, init) => new dom.window.MouseEvent(type, { bubbles: true, ...init });
+
+  // 从右下角把卡片拖到页面中间（左 352 / 上 288）
+  const fromX = W - 20 - CARD_W + 30;
+  const fromY = H - 20 - CARD_H + 12;
+  hd.dispatchEvent(mouse('pointerdown', { button: 0, clientX: fromX, clientY: fromY }));
+  dom.window.dispatchEvent(mouse('pointermove', { clientX: 382, clientY: 300 }));
+  dom.window.dispatchEvent(mouse('pointerup', {}));
+
+  assert.equal(host.style.left, '352px', '松手后要停在用户放下的位置');
+  assert.equal(host.style.top, '288px', '不能被避让算法挪到角落');
+
+  // 写入位置记忆（下次进来还原）
+  assert.deepEqual(
+    JSON.parse(dom.window.localStorage.getItem('bcp.pos')),
+    { left: 352, top: 288 }
+  );
+
+  // 主循环每 800ms 会调一次 paint -> layout，手动模式下也不能再挪
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(host.style.left, '352px', '后续 tick 不许再动');
+  assert.equal(host.style.top, '288px');
+
+  // 只是点一下标题栏（没拖动）也不许改变位置
+  hd.dispatchEvent(mouse('pointerdown', { button: 0, clientX: 500, clientY: 300 }));
+  dom.window.dispatchEvent(mouse('pointerup', { clientX: 501, clientY: 300 }));
+  assert.equal(host.style.left, '352px');
+  assert.equal(host.style.top, '288px');
+
+  dom.window.close();
+});

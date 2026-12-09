@@ -1,7 +1,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.7.0
+ * 版本 1.7.1
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -1226,7 +1226,13 @@
   
       /**
        * 把卡片挪到不碍事的地方。
-       * 干净（没压住选集列表 / 播放器）就原地不动；压住了交给 placement 挑一个代价最小的落点。
+       *
+       * 两套策略，取决于位置是谁定的：
+       *   自动（用户没拖过）—— 交给 placement 避让选集面板 / 播放器；
+       *   手动（用户拖过）  —— 位置归用户，**只保证不跑出视口**，绝不拿避让把他踢走。
+       *
+       * 第二条是 1.7.1 修的一个真 bug：以前松手后还会跑一次避让，
+       * 用户把卡片放到播放器上方，松手瞬间就被「扔」到左下角或右下角 —— 看着像瞬移。
        */
       function layout() {
         if (!host || !host.isConnected || dragging) return;
@@ -1234,6 +1240,11 @@
   
         var rect = host.getBoundingClientRect();
         if (!rect.width || !rect.height) return;    // 还没布局 / 被隐藏
+  
+        if (manual) {
+          clampIntoView(rect);
+          return;
+        }
   
         var next = placement.place(
           { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -1248,13 +1259,24 @@
         host.style.top = Math.round(next.top) + 'px';
       }
   
-      /** 回到默认锚点（右下角）—— 只有没被用户拖过时才允许这么做 */
-      function resetAnchor() {
-        if (!host) return;
-        host.style.left = '';
-        host.style.top = '';
-        host.style.right = ANCHOR_RIGHT + 'px';
-        host.style.bottom = ANCHOR_BOTTOM + 'px';
+      /**
+       * 把卡片夹回视口内（手动模式下唯一允许的位置修正）。
+       * 展开会让卡片变高，如果原来贴着底部，底部就被切了 —— 这一下往上顶是必要的。
+       */
+      function clampIntoView(rect) {
+        var box = rect || host.getBoundingClientRect();
+        if (!box.width || !box.height) return;
+  
+        var maxLeft = Math.max(EDGE_GAP, window.innerWidth - box.width - EDGE_GAP);
+        var maxTop = Math.max(EDGE_GAP, window.innerHeight - box.height - EDGE_GAP);
+        var left = clamp(box.left, EDGE_GAP, maxLeft);
+        var top = clamp(box.top, EDGE_GAP, maxTop);
+        if (Math.abs(left - box.left) < 0.5 && Math.abs(top - box.top) < 0.5) return;
+  
+        host.style.right = 'auto';
+        host.style.bottom = 'auto';
+        host.style.left = Math.round(left) + 'px';
+        host.style.top = Math.round(top) + 'px';
       }
   
       /* ---------------- 拖动 ---------------- */
@@ -1266,27 +1288,24 @@
           if (e.button !== 0) return;
   
           // 点在按钮上：直接放弃这次拖动。
-          // 否则一旦在这里 setPointerCapture，后续的 click 会被重定向到标题栏，
+          // 一旦在这里 setPointerCapture，后续的 click 会被重定向到标题栏，
           // 按钮就「点了没反应」—— 1.6.0 的减号点不动就是这个原因。
           // 顺带一提，这里干脆不再用 setPointerCapture：window 上已经有 move/up 监听，
           // 指针移出卡片照样跟得住，还省掉一层重定向的坑。
           var target = e.target;
           if (target && target.closest && target.closest('button')) return;
   
+          // 这里**不动任何样式**：只记下起点。等指针真的移过阈值，才切到 left/top。
+          // 只是点一下标题栏（没拖）的话，样式全程没被改过，位置自然一点都不会跳。
           var rect = host.getBoundingClientRect();
           dragging = {
             dx: e.clientX - rect.left,
             dy: e.clientY - rect.top,
             startX: e.clientX,
             startY: e.clientY,
+            rect: { left: rect.left, top: rect.top },
             moved: false
           };
-  
-          // 从 right/bottom 定位切到 left/top，拖动时坐标才直观
-          host.style.right = 'auto';
-          host.style.bottom = 'auto';
-          host.style.left = rect.left + 'px';
-          host.style.top = rect.top + 'px';
   
           window.addEventListener('pointermove', onDragMove);
           window.addEventListener('pointerup', onDragEnd);
@@ -1297,9 +1316,17 @@
       function onDragMove(e) {
         if (!dragging) return;
   
-        if (Math.abs(e.clientX - dragging.startX) > DRAG_THRESHOLD ||
-          Math.abs(e.clientY - dragging.startY) > DRAG_THRESHOLD) {
+        if (!dragging.moved) {
+          if (Math.abs(e.clientX - dragging.startX) <= DRAG_THRESHOLD &&
+            Math.abs(e.clientY - dragging.startY) <= DRAG_THRESHOLD) return;
+  
           dragging.moved = true;
+  
+          // 真正开始拖了，才从 right/bottom 定位切到 left/top（坐标不变，所以不会闪）
+          host.style.right = 'auto';
+          host.style.bottom = 'auto';
+          host.style.left = dragging.rect.left + 'px';
+          host.style.top = dragging.rect.top + 'px';
         }
   
         var w = host.offsetWidth;
@@ -1320,15 +1347,14 @@
         window.removeEventListener('pointerup', onDragEnd);
         window.removeEventListener('pointercancel', onDragEnd);
   
-        if (!moved) {
-          // 只是点了一下标题栏：没拖动就别把位置钉死，继续保持右下角吸附
-          if (!manual) resetAnchor();
-          layout();
-          return;
-        }
+        // 只是点了一下标题栏：什么都没发生，也不需要重新布局（重新布局反而可能把它挪走）
+        if (!moved) return;
   
+        // 拖过 = 位置归用户。这里**绝不能**再调 layout() 的避让分支，
+        // 否则「放到播放器上 → 松手 → 被扔到角落」的瞬移就会回来。
         manual = true;
-        layout();                  // 拖到选集列表 / 播放器上就顺手推开
+        clampIntoView();
+  
         var rect = host.getBoundingClientRect();
         positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
       }

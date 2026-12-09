@@ -1,6 +1,6 @@
 {
   "name": "bilibili-collection-progress",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "description": "在 B 站视频合集 / 多P 视频中显示整个合集的总观看进度，并按当前倍速估算还需多久",
   "keywords": [
