@@ -1,0 +1,33 @@
+{
+  "name": "bilibili-collection-progress",
+  "version": "1.3.1",
+  "private": true,
+  "description": "在 B 站视频合集 / 多P 视频中显示整个合集的总观看进度，并按当前倍速估算还需多久",
+  "keywords": [
+    "bilibili",
+    "userscript",
+    "chrome-extension",
+    "tampermonkey"
+  ],
+  "author": "baoyulikey",
+  "homepage": "https://github.com/baoyulikey/bilibili-collection-progress",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test",
+    "test:watch": "node --test --watch"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baoyulikey/bilibili-collection-progress.git"
+  },
+  "bugs": {
+    "url": "https://github.com/baoyulikey/bilibili-collection-progress/issues"
+  }
+}

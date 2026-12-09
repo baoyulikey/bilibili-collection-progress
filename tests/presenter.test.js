@@ -1,0 +1,78 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { loadBCP } = require('./support/load');
+
+const { presenter } = loadBCP();
+
+const stats = {
+  total: 1250,
+  watched: 191.25,
+  remain: 1058.75,
+  percent: 15.3,
+  currentDuration: 255,
+  watchedInCurrent: 191.25,
+  rate: 1.5,
+  index: 0,
+  count: 6
+};
+
+test('toViewModel：主数字与进度条宽度', () => {
+  const vm = presenter.toViewModel(stats, { open: true });
+  assert.equal(vm.percentText, '15.3%');
+  assert.equal(vm.fillWidth, '15.30%');
+  assert.equal(vm.percent, 15.3);
+});
+
+test('toViewModel：几行明细文案', () => {
+  const vm = presenter.toViewModel(stats, { open: true });
+  assert.equal(vm.summaryText, '已看 03:11 / 共 20:50');
+  assert.equal(vm.episodeText, '1 / 6 集');
+  assert.equal(vm.currentText, '03:11 / 04:15');
+  assert.equal(vm.totalText, '20:50');
+  assert.equal(vm.remainText, '17:39');
+});
+
+test('toViewModel：非 1x 倍速时「预计还需」按倍速折算并在标签上标出倍速', () => {
+  const vm = presenter.toViewModel(stats, { open: true });
+  // 剩余 1058.75s ÷ 1.5 ≈ 706s = 11:46（而不是 17:39）
+  assert.equal(vm.needText, '11:46');
+  assert.equal(vm.needLabel, '按 1.5x 预计');
+
+  const normal = presenter.toViewModel({ ...stats, rate: 1 }, { open: true });
+  assert.equal(normal.needText, '17:39');
+  assert.equal(normal.needLabel, '预计还需');
+});
+
+test('toViewModel：倍速异常值不产生 Infinity / NaN', () => {
+  [0, -2, NaN, undefined].forEach((rate) => {
+    const vm = presenter.toViewModel({ ...stats, rate }, { open: true });
+    assert.match(vm.needText, /^\d{1,2}:\d{2}(:\d{2})?$/, `rate=${rate} => ${vm.needText}`);
+  });
+});
+
+test('toViewModel：收起时标题仍然带百分比', () => {
+  const openVm = presenter.toViewModel(stats, { open: true });
+  const miniVm = presenter.toViewModel(stats, { open: false });
+
+  assert.equal(openVm.titleText, '合集总进度');
+  assert.equal(miniVm.titleText, '合集 15.3%');
+});
+
+test('toViewModel：进度为 0 时也能正常出文案', () => {
+  const vm = presenter.toViewModel(
+    { total: 600, watched: 0, remain: 600, percent: 0, currentDuration: 100, watchedInCurrent: 0, rate: 1, index: 0, count: 6 },
+    { open: true }
+  );
+  assert.equal(vm.percentText, '0.0%');
+  assert.equal(vm.summaryText, '已看 00:00 / 共 10:00');
+  assert.equal(vm.episodeText, '1 / 6 集');
+});
+
+test('toViewModel：越界百分比被夹到 0~100', () => {
+  const vm = presenter.toViewModel({ ...stats, percent: 140 }, { open: true });
+  assert.equal(vm.fillWidth, '100.00%');
+  assert.equal(vm.percentText, '100.0%');
+});

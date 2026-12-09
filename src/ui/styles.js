@@ -1,0 +1,73 @@
+/**
+ * 样式与结构模板（全部是写死的字符串，绝不拼接页面数据，避免被注入）。
+ *
+ * 卡片放在 Shadow DOM 里，所以这些类名不会和 B 站自己的样式打架。
+ * 页面结构只由脚本自己插入一个宿主节点，不改 B 站已有的任何 DOM ——
+ * 「点选集点不动」这类问题，多半就出在多改了一处别人的节点上，所以宁可不改。
+ */
+(function (BCP) {
+  'use strict';
+
+  var CARD_CSS = `
+.card{--blue:#00aeec;width:252px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;
+  border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12),0 2px 6px rgba(0,0,0,.06);color:#18191c;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;
+  pointer-events:none}
+.card:hover{opacity:1}
+.hd{display:flex;align-items:center;gap:6px;padding:10px 10px 8px;cursor:grab;pointer-events:auto}
+.hd:active{cursor:grabbing}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
+.ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tg{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:18px;
+  border-radius:6px;cursor:pointer;padding:0;font-family:inherit}
+.tg:hover{background:#f1f2f3;color:#18191c}
+.bd{padding:0 12px 11px}
+.pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
+.pct span{font-size:30px;line-height:1.05}
+.pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}
+.sub{margin-top:1px;font-size:11px;color:#9499a0}
+.bar{height:6px;border-radius:3px;background:#eef0f2;overflow:hidden;margin:9px 0}
+.fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}
+.row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
+.row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
+.ft{margin-top:7px;font-size:10.5px;color:#c9ced6}
+.card.mini{width:auto;max-width:190px}
+.card.mini .bd{display:none}
+.card.mini .hd{padding:7px 10px}
+.card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
+.card.dark .ttl,.card.dark .row b{color:#e6e8eb}
+.card.dark .pct span{color:#f4f5f7}
+.card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
+.card.dark .bar{background:#31353b}
+.card.dark .row{color:#9aa0a8}
+.card.dark .tg{color:#8b9098}
+.card.dark .tg:hover{background:#2a2d32;color:#e6e8eb}
+`;
+
+  var CARD_HTML = `
+<div class="card" id="card">
+  <div class="hd" id="hd">
+    <span class="dot"></span>
+    <span class="ttl" id="ttl">合集总进度</span>
+    <button class="tg" id="tg" title="收起 / 展开">−</button>
+  </div>
+  <div class="bd">
+    <div class="pct"><span id="pct">0.0</span><em>%</em></div>
+    <div class="sub" id="sub">已看 00:00 / 共 00:00</div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <div class="row"><span>当前集数</span><b id="ep">-</b></div>
+    <div class="row"><span>本集进度</span><b id="cur">-</b></div>
+    <div class="row"><span>合集总时长</span><b id="total">-</b></div>
+    <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
+    <div class="row"><span id="need-label">预计还需</span><b id="need">-</b></div>
+    <div class="ft">按累计时长计算 · 按住标题可拖动</div>
+  </div>
+</div>
+`;
+
+  BCP.styles = {
+    CARD_CSS: CARD_CSS,
+    CARD_HTML: CARD_HTML
+  };
+})(__BCP__);

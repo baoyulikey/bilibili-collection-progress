@@ -1,0 +1,14 @@
+node_modules/
+coverage/
+
+# 本地打包产物（用 chrome --pack-extension 生成时会出现）
+*.pem
+*.crx
+*.zip
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

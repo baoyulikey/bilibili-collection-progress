@@ -1,0 +1,1327 @@
+/*!
+ * B站合集总进度 —— Chrome / Edge 扩展
+ * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
+ * 版本 1.3.1
+ *
+ * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
+ * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
+ */
+(function () {
+  'use strict';
+
+  /* 同一个页面只允许一个实例：扩展版与油猴版共用这段判断。
+     用 DOM 属性做跨世界标记（扩展的隔离世界与页面共享同一棵 DOM）。 */
+  if (window.__BCP_CS__) return;
+  window.__BCP_CS__ = true;
+  try {
+    if (document.documentElement.getAttribute('data-bcp') === '1') return;
+    document.documentElement.setAttribute('data-bcp', '1');
+  } catch (e) { /* 极早期执行时 documentElement 可能还不可用，忽略 */ }
+
+  var __BCP__ = {};
+
+  /* ===== src/core/util.js —— 工具函数（clamp / 补零 / 安全转数字 / 存储读写） ===== */
+  /**
+   * 通用工具函数。
+   *
+   * 约定：所有模块都以 IIFE 形式挂到共享命名空间 __BCP__ 上，
+   * 由 scripts/build.js 按固定顺序拼接成一个文件（扩展与油猴版共用同一份）。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    /** 把 value 约束在 [min, max] 区间内 */
+    function clamp(value, min, max) {
+      return Math.min(Math.max(value, min), max);
+    }
+  
+    /** 个位数补零：7 -> "07" */
+    function pad2(n) {
+      return String(n).padStart(2, '0');
+    }
+  
+    /** 安全转数字：非数字一律当 0，避免 NaN 污染后续计算 */
+    function toNumber(value) {
+      var n = Number(value);
+      return isFinite(n) ? n : 0;
+    }
+  
+    /** 读 localStorage：隐私模式 / 禁用存储时会抛错，这里吞掉 */
+    function readStorage(key) {
+      try {
+        return window.localStorage.getItem(key);
+      } catch (e) {
+        return null;
+      }
+    }
+  
+    function writeStorage(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch (e) {
+        /* 写不进去不影响功能，静默失败 */
+      }
+    }
+  
+    BCP.util = {
+      clamp: clamp,
+      pad2: pad2,
+      num: toNumber,
+      readStorage: readStorage,
+      writeStorage: writeStorage
+    };
+  })(__BCP__);
+
+  /* ===== src/core/duration.js —— 时长与百分比的解析、格式化 ===== */
+  /**
+   * 时间与百分比的解析、格式化。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var clamp = BCP.util.clamp;
+    var num = BCP.util.num;
+    var pad2 = BCP.util.pad2;
+  
+    /** 匹配 "12:34" 或 "1:02:03" */
+    var DURATION_RE = /(\d{1,3}(?::\d{1,2}){1,2})/;
+  
+    /**
+     * 从任意文本里抠出一个时长，返回秒数。
+     * "04:15" -> 255、"1:02:03" -> 3723、解析不到 -> 0
+     */
+    function parseDuration(text) {
+      if (!text) return 0;
+      var matched = String(text).match(DURATION_RE);
+      if (!matched) return 0;
+  
+      var parts = matched[1].split(':').map(Number);
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+      return 0;
+    }
+  
+    /** 秒数 -> "mm:ss"，超过一小时 -> "h:mm:ss" */
+    function formatDuration(seconds) {
+      var total = Math.max(0, Math.round(num(seconds)));
+      var h = Math.floor(total / 3600);
+      var m = Math.floor((total % 3600) / 60);
+      var s = total % 60;
+      return h > 0 ? h + ':' + pad2(m) + ':' + pad2(s) : pad2(m) + ':' + pad2(s);
+    }
+  
+    /**
+     * 百分比文案：小于 10% 时保留两位小数（0.03% 不会被显示成 0.0%），
+     * 其余保留一位。
+     */
+    function formatPercent(percent) {
+      var p = clamp(percent, 0, 100);
+      return (p > 0 && p < 10 ? p.toFixed(2) : p.toFixed(1)) + '%';
+    }
+  
+    BCP.duration = {
+      parseDuration: parseDuration,
+      formatDuration: formatDuration,
+      formatPercent: formatPercent
+    };
+  })(__BCP__);
+
+  /* ===== src/core/site.js —— 站点适配层：唯一认识 B 站的地方（改版只改它） ===== */
+  /**
+   * 站点适配层 —— 全项目唯一「认识 B 站」的地方。
+   *
+   * 为什么单独一层：
+   *   1. B 站改版（换类名、换状态字段）时只改这个文件，UI 层与计算层一行都不用动；
+   *   2. 这里所有读取都被 try/catch 包住，结构对不上就返回 null —— 表现是「卡片不显示」，
+   *      绝不抛错、绝不修改页面上的任何节点；
+   *   3. 输出的是与站点无关的通用结构，上层不需要知道 B 站长什么样。
+   *
+   * 对外只输出三种通用数据：
+   *   model = { episodes: [{ cid, duration, title }], currentIndex, key, source }
+   *   rect  = { left, top, right, bottom }
+   *   media = { currentTime, duration, rate }
+   *
+   * 想适配新版 B 站 / 换个同结构的站点：只改下面「页面结构知识」这一段。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var num = BCP.util.num;
+    var clamp = BCP.util.clamp;
+    var parseDuration = BCP.duration.parseDuration;
+  
+    /* ================================================================== *
+     * 页面结构知识（唯一需要跟着 B 站改的地方）
+     * ================================================================== */
+  
+    /** 页面内联状态：<script>window.__INITIAL_STATE__ = {...}</script> */
+    var STATE_KEY = '__INITIAL_STATE__';
+  
+    /** 状态里的字段路径 */
+    var FIELD = {
+      root: 'videoData',
+      season: 'ugc_season',
+      sections: 'sections',
+      episodes: 'episodes',
+      arc: 'arc',
+      pages: 'pages'
+    };
+  
+    /** 选集标题里的「（3/25）」计数节点 */
+    var AMOUNT_SELECTOR = '.amt';
+  
+    /**
+     * 选集列表的已知结构，按优先级尝试。
+     * items = 每一集，header = 含「当前/总数」的头部。
+     */
+    var DOM_GROUPS = [
+      { items: '.video-pod__list .video-pod__item', header: '.video-pod__header' },
+      { items: '.video-pod__list > li', header: '.video-pod__header' },
+      { items: '.video-section-list .video-section-list-item', header: '.video-section-list' },
+      { items: '.list-box .video-item', header: '.list-box' },
+      { items: '.cur-list .video-item', header: '.cur-list' }
+    ];
+  
+    /** 选集面板容器（给卡片避让用），顺序 = 优先级 */
+    var PANEL_SELECTORS = ['.video-pod', '.video-section-list', '.list-box', '.cur-list'];
+  
+    /** 主播放器容器：页面里可能还有预览、弹窗、广告等其它 <video> */
+    var PLAYER_SELECTOR = '#bilibili-player';
+  
+    /** 夜间模式的类名（站点可能加在 body 或 html 上） */
+    var DARK_CLASSES = ['dark'];
+  
+    /** 判定阈值 */
+    var LIMITS = {
+      minEpisodes: 2,        // 少于两集不算合集
+      maxEpisodes: 500,      // 解析异常时防止拿到上万条
+      durationCoverage: 0.5, // 时长缺失超过一半就认为数据不可靠
+      maxTitleLength: 80,
+      minPanelWidth: 80,     // 小于这个尺寸的容器不算「展开着的面板」
+      minPanelHeight: 40,
+      darkLuminance: 0.45    // 背景亮度低于这个值当夜间模式
+    };
+  
+    /* ================================================================== *
+     * A. 数据源一：页面内联状态
+     * ================================================================== */
+  
+    /**
+     * 从 text 的 from 位置开始，找到第一个完整的 JSON 对象字面量。
+     * 用花括号配对扫描（跳过字符串里的括号和转义），这样即使后面还跟着别的代码也能截准。
+     */
+    function extractFirstObject(text, from) {
+      var start = text.indexOf('{', from);
+      if (start < 0) return null;
+  
+      var depth = 0;
+      var inString = false;
+      var escaped = false;
+      var quote = '';
+  
+      for (var i = start; i < text.length; i++) {
+        var ch = text.charAt(i);
+  
+        if (inString) {
+          if (escaped) { escaped = false; continue; }
+          if (ch === '\\') { escaped = true; continue; }
+          if (ch === quote) inString = false;
+          continue;
+        }
+  
+        if (ch === '"' || ch === "'") { inString = true; quote = ch; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return text.slice(start, i + 1);
+        }
+      }
+      return null;
+    }
+  
+    /**
+     * 解析一段包含 __INITIAL_STATE__ 的脚本文本。
+     * B 站偶尔会写入裸 undefined（不是合法 JSON），这里先原样解析，失败再把 `:undefined` 修成 null。
+     */
+    function parseStateText(text) {
+      if (!text) return null;
+  
+      var at = text.indexOf(STATE_KEY);
+      if (at < 0) return null;
+  
+      var eq = text.indexOf('=', at);
+      if (eq < 0) return null;
+  
+      var raw = extractFirstObject(text, eq);
+      if (!raw) return null;
+  
+      try { return JSON.parse(raw); } catch (e) { /* 继续兜底 */ }
+      try { return JSON.parse(raw.replace(/([:,\[])\s*undefined/g, '$1null')); } catch (e) { /* 放弃 */ }
+      return null;
+    }
+  
+    /** 扫一遍页面脚本，找第一个能解析且带视频数据的状态对象 */
+    function readState() {
+      try {
+        var scripts = document.getElementsByTagName('script');
+        for (var i = 0; i < scripts.length; i++) {
+          var text = scripts[i].textContent;
+          if (!text || text.indexOf(STATE_KEY) < 0) continue;
+  
+          var state = parseStateText(text);
+          if (state && state[FIELD.root]) return state;
+        }
+      } catch (e) { /* 页面结构异常：当作没有状态，交给 DOM 兜底 */ }
+      return null;
+    }
+  
+    /** 合集 / 多 P 的 episodes 摊平成统一数组 */
+    function readSeason(state, video) {
+      var season = video[FIELD.season];
+      if (!season || !season[FIELD.sections] || !season[FIELD.sections].length) return null;
+  
+      var episodes = [];
+      var sections = season[FIELD.sections];
+  
+      for (var s = 0; s < sections.length; s++) {
+        var list = sections[s] && sections[s][FIELD.episodes];
+        if (!list || !list.length) continue;
+  
+        for (var e = 0; e < list.length; e++) {
+          var item = list[e] || {};
+          var arc = item[FIELD.arc] || {};
+          episodes.push({
+            cid: num(item.cid),
+            duration: num(arc.duration) || num(item.duration) || num(item.page && item.page.duration),
+            title: String(item.title || arc.title || '').slice(0, LIMITS.maxTitleLength)
+          });
+        }
+      }
+  
+      if (episodes.length < LIMITS.minEpisodes) return null;
+      return { episodes: episodes, key: 'season:' + (season.id || video.bvid || location.pathname) };
+    }
+  
+    /** 多 P 视频：pages 里每一项就是一集 */
+    function readPages(video) {
+      var pages = video[FIELD.pages];
+      if (!pages || pages.length < LIMITS.minEpisodes) return null;
+  
+      var episodes = [];
+      for (var p = 0; p < pages.length; p++) {
+        var page = pages[p] || {};
+        episodes.push({
+          cid: num(page.cid),
+          duration: num(page.duration),
+          title: String(page.part || ('P' + (p + 1))).slice(0, LIMITS.maxTitleLength)
+        });
+      }
+      return { episodes: episodes, key: 'pages:' + (video.bvid || location.pathname) };
+    }
+  
+    /**
+     * 把页面状态翻译成通用模型。
+     * @returns {{episodes:Array, currentIndex:number, key:string, source:string}|null}
+     */
+    function fromState(state) {
+      try {
+        if (!state || !state[FIELD.root]) return null;
+  
+        var video = state[FIELD.root];
+        var parsed = readSeason(state, video) || readPages(video);
+        if (!parsed) return null;
+  
+        var episodes = parsed.episodes;
+        if (episodes.length > LIMITS.maxEpisodes) return null;   // 结构变了，别硬算
+  
+        // 当前集：优先用 cid 精确匹配
+        var currentCid = num(state.cid || video.cid);
+        var index = -1;
+        if (currentCid) {
+          for (var i = 0; i < episodes.length; i++) {
+            if (episodes[i].cid && episodes[i].cid === currentCid) { index = i; break; }
+          }
+        }
+  
+        // 多 P 用 ?p= 或 state.p 兜底
+        if (index < 0 && parsed.key.indexOf('pages:') === 0) {
+          var pNum = num(readQueryParam('p')) || num(state.p) || 1;
+          index = clamp(pNum - 1, 0, episodes.length - 1);
+        }
+        if (index < 0 || index >= episodes.length) return null;
+  
+        // 时长缺得太多说明这份数据不可靠（常见于预览 / 未登录），交给 DOM 兜底
+        var withDuration = 0;
+        for (var j = 0; j < episodes.length; j++) if (episodes[j].duration > 0) withDuration++;
+        if (withDuration < episodes.length * LIMITS.durationCoverage) return null;
+  
+        return { episodes: episodes, currentIndex: index, key: parsed.key, source: 'state' };
+      } catch (e) {
+        return null;
+      }
+    }
+  
+    function readQueryParam(name) {
+      try {
+        return new URLSearchParams(location.search).get(name);
+      } catch (e) {
+        return null;
+      }
+    }
+  
+    /* ================================================================== *
+     * B. 数据源二：选集列表 DOM（状态拿不到时兜底）
+     * ================================================================== */
+  
+    /** 从选集条目里抠时长：先找时长标签，找不到就在整块文本里正则捞一个 */
+    function readEpisodeDuration(el) {
+      var durationEl = el.querySelector('[class*="duration"],[class*="time"],[class*="length"]');
+      if (durationEl) {
+        var parsed = parseDuration(durationEl.textContent);
+        if (parsed) return parsed;
+      }
+      var matched = (el.textContent || '').match(/(\d{1,3}(?::\d{1,2}){1,2})/);
+      return matched ? parseDuration(matched[1]) : 0;
+    }
+  
+    /** 当前集序号：优先读标题里的「（3/25）」，其次找 active 类名，最后默认第 1 集 */
+    function readCurrentIndex(els, headerSelector) {
+      var header = document.querySelector(headerSelector);
+      var amountEl = header && header.querySelector(AMOUNT_SELECTOR);
+      var target = amountEl || header;
+      var matched = target && (target.textContent || '').match(/(\d+)\s*\/\s*(\d+)/);
+      if (matched) return num(matched[1]) - 1;
+  
+      for (var i = 0; i < els.length; i++) {
+        var node = els[i];
+        var className = typeof node.className === 'string' ? node.className : '';
+        var innerActive = node.querySelector && node.querySelector('.active, [class*="--active"], [class*="item-active"]');
+        if (/active|selected|current|playing/.test(className) || innerActive || node.getAttribute('aria-current')) {
+          return i;
+        }
+      }
+      return 0;
+    }
+  
+    /** 依次尝试已知的选集结构，命中即返回 */
+    function fromDom() {
+      try {
+        for (var g = 0; g < DOM_GROUPS.length; g++) {
+          var group = DOM_GROUPS[g];
+          var els = Array.prototype.slice.call(document.querySelectorAll(group.items))
+            .filter(function (el) { return el.children.length > 0; });
+          if (els.length < LIMITS.minEpisodes) continue;
+          if (els.length > LIMITS.maxEpisodes) continue;
+  
+          var episodes = els.map(function (el) {
+            var titleEl = el.querySelector('[class*="title"],[class*="part"],[class*="name"]');
+            var title = (titleEl ? titleEl.textContent : el.textContent || '').replace(/\s+/g, ' ').trim();
+            return { cid: 0, duration: readEpisodeDuration(el), title: title.slice(0, 60) };
+          });
+  
+          var hasDuration = false;
+          for (var k = 0; k < episodes.length; k++) {
+            if (episodes[k].duration > 0) { hasDuration = true; break; }
+          }
+          if (!hasDuration) continue;
+  
+          var index = clamp(readCurrentIndex(els, group.header), 0, episodes.length - 1);
+  
+          return { episodes: episodes, currentIndex: index, key: 'dom:' + location.pathname, source: 'dom' };
+        }
+      } catch (e) { /* 结构变了：当作没有，卡片不显示即可 */ }
+      return null;
+    }
+  
+    /* ================================================================== *
+     * C. 几何信息：选集面板矩形（避让用）与播放进度
+     * ================================================================== */
+  
+    /** 候选矩形是否像「一个真的展开着的面板」：够大、且和视口有交集 */
+    function looksVisible(rect) {
+      if (!rect) return false;
+      if (rect.width < LIMITS.minPanelWidth || rect.height < LIMITS.minPanelHeight) return false;
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    }
+  
+    /**
+     * 选集面板在视口里的矩形。
+     * 同一个选择器在页面上可能命中多个节点（隐藏的旧布局 / 移动端结构），
+     * 所以遍历全部候选、跳过不可见的、取面积最大的那个。
+     *
+     * @returns {{left:number, top:number, right:number, bottom:number}|null}
+     */
+    function panelRect() {
+      try {
+        for (var i = 0; i < PANEL_SELECTORS.length; i++) {
+          var list = document.querySelectorAll(PANEL_SELECTORS[i]);
+          var best = null;
+          var bestArea = 0;
+  
+          for (var j = 0; j < list.length; j++) {
+            var rect = list[j].getBoundingClientRect();
+            if (!looksVisible(rect)) continue;
+  
+            var area = rect.width * rect.height;
+            if (area > bestArea) {
+              bestArea = area;
+              best = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+            }
+          }
+  
+          if (best) return best;
+        }
+      } catch (e) { /* 拿不到就当没有面板，卡片不动 */ }
+      return null;
+    }
+  
+    /**
+     * 当前播放位置快照。
+     * 页面里可能有预览、弹窗、广告等其它 <video>，优先取主播放器里的那个。
+     *
+     * @returns {{currentTime:number, duration:number, rate:number}|null}
+     */
+    function readPlayback() {
+      try {
+        var scope = document.querySelector(PLAYER_SELECTOR) || document;
+        var candidates = Array.prototype.slice.call(scope.querySelectorAll('video'))
+          .filter(function (v) { return v && v.duration > 0; });
+  
+        if (!candidates.length && scope !== document) {
+          candidates = Array.prototype.slice.call(document.querySelectorAll('video'))
+            .filter(function (v) { return v && v.duration > 0; });
+        }
+        if (!candidates.length) return null;
+  
+        var video = null;
+        for (var i = 0; i < candidates.length; i++) {
+          if (!candidates[i].paused && !candidates[i].ended) { video = candidates[i]; break; }
+        }
+        if (!video) {
+          // 都没在播（暂停）就取进度最靠后的那个
+          video = candidates[0];
+          for (var k = 1; k < candidates.length; k++) {
+            if (candidates[k].currentTime > video.currentTime) video = candidates[k];
+          }
+        }
+  
+        return {
+          currentTime: num(video.currentTime),
+          duration: num(video.duration),
+          rate: num(video.playbackRate) || 1
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+  
+    /* ================================================================== *
+     * D. 夜间模式
+     * ================================================================== */
+  
+    function luminanceOf(colorText) {
+      var parts = (colorText || '').match(/[\d.]+/g);
+      if (!parts || parts.length < 3) return null;
+      // 人眼对绿色最敏感，用 Rec.709 权重
+      var lum = (0.2126 * Number(parts[0]) + 0.7152 * Number(parts[1]) + 0.0722 * Number(parts[2])) / 255;
+      return isFinite(lum) ? lum : null;
+    }
+  
+    /** 先看站点自己的类名，再退化成「页面背景亮度」判断 */
+    function detectDark() {
+      try {
+        var body = document.body;
+        if (!body) return false;
+  
+        for (var i = 0; i < DARK_CLASSES.length; i++) {
+          if (body.classList.contains(DARK_CLASSES[i])) return true;
+          if (document.documentElement.classList.contains(DARK_CLASSES[i])) return true;
+        }
+  
+        var lum = luminanceOf(getComputedStyle(body).backgroundColor);
+        return lum === null ? false : lum < LIMITS.darkLuminance;
+      } catch (e) {
+        return false;
+      }
+    }
+  
+    BCP.site = {
+      parseStateText: parseStateText,
+      readState: readState,
+      fromState: fromState,
+      fromDom: fromDom,
+      panelRect: panelRect,
+      readPlayback: readPlayback,
+      detectDark: detectDark
+    };
+  })(__BCP__);
+
+  /* ===== src/core/collect.js —— 采集编排：数据优先级 + 缓存 ===== */
+  /**
+   * 采集编排：决定「用哪份数据」，并把结果缓存住。
+   *
+   * 真正的页面结构知识全在 core/site.js（站点适配层），这里不含任何 B 站字段名或类名 ——
+   * 换站点、B 站改版，都不用动这个文件。
+   *
+   * 数据优先级：
+   *   1. 页面内联状态（信息最全，含每集精确时长）
+   *   2. 选集列表 DOM（兜底）
+   * 两条都拿不到就返回 null，上层表现为「卡片不显示」。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var site = BCP.site;
+  
+    /**
+     * undefined = 还没读过；null = 读不到 / 解析失败；object = 已解析。
+     * 缓存是为了别每 800ms 就扫一遍页面里所有 <script>（B 站的状态对象能有好几 MB）。
+     */
+    var stateCache;
+  
+    /** 带缓存地取页面状态（同一页面只扫一次脚本） */
+    function getPageState() {
+      if (stateCache === undefined) stateCache = site.readState();
+      return stateCache;
+    }
+  
+    /** 换集 / 换页后要重新读 —— B 站是 SPA，状态会变 */
+    function invalidate() {
+      stateCache = undefined;
+    }
+  
+    /** 状态优先，DOM 兜底。@returns 通用模型或 null */
+    function resolve() {
+      try {
+        return site.fromState(getPageState()) || site.fromDom();
+      } catch (e) {
+        // 适配层已经各自 try/catch 过，这里是最后一道保险：
+        // 任何意外都只让卡片消失，绝不冒泡到页面。
+        return null;
+      }
+    }
+  
+    BCP.collect = {
+      resolve: resolve,
+      invalidate: invalidate,
+      /** 转发：选集面板矩形（卡片避让用），拿不到返回 null */
+      panelRect: site.panelRect
+    };
+  })(__BCP__);
+
+  /* ===== src/core/progress.js —— 进度计算（累计时长口径） ===== */
+  /**
+   * 进度计算。
+   *
+   * 口径（这是本项目的核心约定，别改错）：
+   *   进度 = (当前集之前所有集的完整时长 + 当前集已播放时长) / 合集总时长
+   *
+   * 它是「我站在整个合集的哪个位置」，不是「我实际完整看过多少」。
+   * 所以直接点第 100 集，进度会一次跳到前面那些集的累计时长。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var num = BCP.util.num;
+    var clamp = BCP.util.clamp;
+    var site = BCP.site;
+  
+    /** 一集时长与媒体实际时长允许的误差（秒），超过就按比例换算 */
+    var DURATION_TOLERANCE = 3;
+  
+    /** 没有模型时的空结果，保证调用方不用到处判空 */
+    function emptyStats() {
+      return {
+        total: 0,
+        watched: 0,
+        remain: 0,
+        percent: 0,
+        currentDuration: 0,
+        watchedInCurrent: 0,
+        rate: 1,
+        index: 0,
+        count: 0
+      };
+    }
+  
+    /**
+     * @param {{episodes: Array<{duration:number}>, currentIndex:number}} model
+     * @returns 进度快照
+     */
+    function compute(model) {
+      if (!model || !model.episodes || !model.episodes.length) return emptyStats();
+  
+      var episodes = model.episodes;
+      var index = clamp(model.currentIndex, 0, episodes.length - 1);
+  
+      var total = 0;
+      var before = 0;
+      for (var i = 0; i < episodes.length; i++) {
+        var duration = num(episodes[i].duration);
+        total += duration;
+        if (i < index) before += duration;
+      }
+  
+      // 播放位置由站点适配层给一个通用快照，这里不碰 DOM，也不认识 B 站的播放器结构
+      var media = site.readPlayback();
+      var played = media ? media.currentTime : 0;
+      var mediaDuration = media && media.duration ? media.duration : 0;
+      var currentDuration = num(episodes[index] && episodes[index].duration) || mediaDuration || 0;
+  
+      var watchedInCurrent = played;
+      if (currentDuration > 0) {
+        // 选集列表的时长是整数秒，媒体时长更精确，差得多时按比例换算
+        if (mediaDuration > 0 && Math.abs(mediaDuration - currentDuration) > DURATION_TOLERANCE) {
+          watchedInCurrent = currentDuration * (played / mediaDuration);
+        }
+        watchedInCurrent = clamp(watchedInCurrent, 0, currentDuration);
+      }
+  
+      var watched = Math.min(total, before + watchedInCurrent);
+  
+      return {
+        total: total,
+        watched: watched,
+        remain: Math.max(0, total - watched),
+        percent: total > 0 ? (watched / total) * 100 : 0,
+        currentDuration: currentDuration,
+        watchedInCurrent: watchedInCurrent,
+        rate: media ? media.rate : 1,
+        index: index,
+        count: episodes.length
+      };
+    }
+  
+    BCP.progress = {
+      compute: compute,
+      emptyStats: emptyStats
+    };
+  })(__BCP__);
+
+  /* ===== src/core/placement.js —— 浮层落点：避开选集面板 ===== */
+  /**
+   * 浮层落点计算（纯函数，不碰 DOM）。
+   *
+   * 卡片默认停在右下角，但 B 站的选集面板也在右下角 —— 窗口一窄，卡片就正好压在
+   * 选集列表上，点条目点不动（1366×768 下 6 集能盖住 4 集）。所以每次定位前先算一下：
+   * 如果和面板相交，就挪到面板左侧（竖直方向对齐面板顶部），其次面板上方 / 右侧 / 下方。
+   *
+   * 只做几何运算，方便单测；实际读写样式在 ui/card.js。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var EDGE = 8;        // 与视口边缘、障碍物之间留的空隙（px）
+    var EPSILON = 0.5;   // 浮点误差容忍，避免「贴边 0.0001px」被判成相交
+  
+    /** {left, top, width, height} -> {left, top, right, bottom} */
+    function toEdges(left, top, width, height) {
+      return { left: left, top: top, right: left + width, bottom: top + height };
+    }
+  
+    function overlaps(a, b) {
+      return a.left < b.right - EPSILON && a.right > b.left + EPSILON &&
+        a.top < b.bottom - EPSILON && a.bottom > b.top + EPSILON;
+    }
+  
+    function clampWithin(value, min, max) {
+      return max < min ? min : Math.min(Math.max(value, min), max);
+    }
+  
+    /**
+     * 算出避让后的落点。
+     *
+     * @param {{left:number, top:number, width:number, height:number}} box      卡片当前盒子
+     * @param {{left:number, top:number, right:number, bottom:number}} obstacle 要避开的东西（选集面板）
+     * @param {{width:number, height:number}} viewport                         视口尺寸
+     * @returns {{left:number, top:number}|null} 需要移动时返回新落点；不用动返回 null
+     */
+    function avoid(box, obstacle, viewport) {
+      if (!box || !obstacle || !viewport) return null;
+      if (!(box.width > 0) || !(box.height > 0)) return null;
+      if (!(obstacle.right > obstacle.left) || !(obstacle.bottom > obstacle.top)) return null;
+  
+      if (!overlaps(toEdges(box.left, box.top, box.width, box.height), obstacle)) return null;
+  
+      var maxLeft = viewport.width - box.width - EDGE;
+      var maxTop = viewport.height - box.height - EDGE;
+  
+      // 候选位置按「对用户最自然」排序：优先紧挨着选集面板的左边，
+      // 这样进度卡片和选集列表在同一视觉区域，视线不用来回跑。
+      var candidates = [
+        { left: obstacle.left - box.width - EDGE, top: obstacle.top },
+        { left: box.left, top: obstacle.top - box.height - EDGE },
+        { left: obstacle.right + EDGE, top: obstacle.top },
+        { left: box.left, top: obstacle.bottom + EDGE }
+      ];
+  
+      for (var i = 0; i < candidates.length; i++) {
+        var left = clampWithin(candidates[i].left, EDGE, maxLeft);
+        var top = clampWithin(candidates[i].top, EDGE, maxTop);
+        if (!overlaps(toEdges(left, top, box.width, box.height), obstacle)) {
+          return { left: left, top: top };
+        }
+      }
+  
+      // 四面都放不下（窗口极窄），保持原样：用户还能手动拖
+      return null;
+    }
+  
+    BCP.placement = { avoid: avoid, overlaps: overlaps, EDGE: EDGE };
+  })(__BCP__);
+
+  /* ===== src/ui/styles.js —— 卡片的 CSS / HTML 模板 ===== */
+  /**
+   * 样式与结构模板（全部是写死的字符串，绝不拼接页面数据，避免被注入）。
+   *
+   * 卡片放在 Shadow DOM 里，所以这些类名不会和 B 站自己的样式打架。
+   * 页面结构只由脚本自己插入一个宿主节点，不改 B 站已有的任何 DOM ——
+   * 「点选集点不动」这类问题，多半就出在多改了一处别人的节点上，所以宁可不改。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var CARD_CSS = `
+  .card{--blue:#00aeec;width:252px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;
+    border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12),0 2px 6px rgba(0,0,0,.06);color:#18191c;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;
+    pointer-events:none}
+  .card:hover{opacity:1}
+  .hd{display:flex;align-items:center;gap:6px;padding:10px 10px 8px;cursor:grab;pointer-events:auto}
+  .hd:active{cursor:grabbing}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}
+  .ttl{flex:1;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tg{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:18px;
+    border-radius:6px;cursor:pointer;padding:0;font-family:inherit}
+  .tg:hover{background:#f1f2f3;color:#18191c}
+  .bd{padding:0 12px 11px}
+  .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}
+  .pct span{font-size:30px;line-height:1.05}
+  .pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}
+  .sub{margin-top:1px;font-size:11px;color:#9499a0}
+  .bar{height:6px;border-radius:3px;background:#eef0f2;overflow:hidden;margin:9px 0}
+  .fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}
+  .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
+  .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
+  .ft{margin-top:7px;font-size:10.5px;color:#c9ced6}
+  .card.mini{width:auto;max-width:190px}
+  .card.mini .bd{display:none}
+  .card.mini .hd{padding:7px 10px}
+  .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
+  .card.dark .ttl,.card.dark .row b{color:#e6e8eb}
+  .card.dark .pct span{color:#f4f5f7}
+  .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
+  .card.dark .bar{background:#31353b}
+  .card.dark .row{color:#9aa0a8}
+  .card.dark .tg{color:#8b9098}
+  .card.dark .tg:hover{background:#2a2d32;color:#e6e8eb}
+  `;
+  
+    var CARD_HTML = `
+  <div class="card" id="card">
+    <div class="hd" id="hd">
+      <span class="dot"></span>
+      <span class="ttl" id="ttl">合集总进度</span>
+      <button class="tg" id="tg" title="收起 / 展开">−</button>
+    </div>
+    <div class="bd">
+      <div class="pct"><span id="pct">0.0</span><em>%</em></div>
+      <div class="sub" id="sub">已看 00:00 / 共 00:00</div>
+      <div class="bar"><div class="fill" id="fill"></div></div>
+      <div class="row"><span>当前集数</span><b id="ep">-</b></div>
+      <div class="row"><span>本集进度</span><b id="cur">-</b></div>
+      <div class="row"><span>合集总时长</span><b id="total">-</b></div>
+      <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
+      <div class="row"><span id="need-label">预计还需</span><b id="need">-</b></div>
+      <div class="ft">按累计时长计算 · 按住标题可拖动</div>
+    </div>
+  </div>
+  `;
+  
+    BCP.styles = {
+      CARD_CSS: CARD_CSS,
+      CARD_HTML: CARD_HTML
+    };
+  })(__BCP__);
+
+  /* ===== src/ui/presenter.js —— 把数据转成界面文案（view-model） ===== */
+  /**
+   * 展示层转换：把「算出来的进度快照」变成「界面上要显示的每一段文案」。
+   *
+   * 单独抽出来的好处：文案格式（要不要两位小数、倍速怎么标、收起时标题显示什么）
+   * 可以脱离 DOM 做单元测试，改样式也不会动到计算逻辑。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var clamp = BCP.util.clamp;
+    var duration = BCP.duration;
+  
+    /** 倍速下限，避免 0 或异常值把「还需」算成无穷大 */
+    var MIN_RATE = 0.25;
+  
+    /** 倍速文案：「1.5x」，整数倍速不显示多余小数 */
+    function formatRate(rate) {
+      var r = Math.max(Number(rate) || 1, MIN_RATE);
+      return (Math.round(r * 100) / 100) + 'x';
+    }
+  
+    /**
+     * @param {object} stats      progress.compute() 的结果
+     * @param {{open:boolean}} options  面板是否展开
+     */
+    function toViewModel(stats, options) {
+      var open = !options || options.open !== false;
+  
+      var rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
+      var isFullSpeed = Math.abs(rate - 1) <= 0.01;
+  
+      var percentText = duration.formatPercent(stats.percent);
+      var totalText = duration.formatDuration(stats.total);
+      var remainText = duration.formatDuration(stats.remain);
+      var watchedText = duration.formatDuration(stats.watched);
+  
+      // 「还需多久」= 剩余内容时长 ÷ 当前倍速。
+      // 不再给「几点看完」那种时刻：时刻会随着暂停、拖动、倍速变化而不断失效，
+      // 而「还要花多久」是用户真正关心的量，暂停时也不会骗人。
+      var needText = duration.formatDuration(Math.round(stats.remain / rate));
+  
+      var count = stats.count;
+  
+      return {
+        percent: clamp(stats.percent, 0, 100),
+        percentText: percentText,
+        /** 进度条宽度，直接给 style.width 用 */
+        fillWidth: clamp(stats.percent, 0, 100).toFixed(2) + '%',
+  
+        summaryText: '已看 ' + watchedText + ' / 共 ' + totalText,
+        episodeText: count ? (stats.index + 1) + ' / ' + count + ' 集' : '-',
+        currentText: duration.formatDuration(stats.watchedInCurrent) + ' / ' +
+          duration.formatDuration(stats.currentDuration),
+        totalText: totalText,
+        remainText: remainText,
+  
+        /** 按倍速折算后还要花多久 */
+        needText: needText,
+        /** 1x 时不啰嗦，直接叫「预计还需」；非 1x 把倍速写进标签，免得用户以为算错 */
+        needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
+  
+        /** 收起状态时标题也带上百分比，免得看不到数 */
+        titleText: open ? '合集总进度' : '合集 ' + percentText,
+  
+        isOpen: open
+      };
+    }
+  
+    BCP.presenter = { toViewModel: toViewModel };
+  })(__BCP__);
+
+  /* ===== src/ui/card.js —— 右下角悬浮卡片（Shadow DOM + 拖动） ===== */
+  /**
+   * 右下角悬浮卡片。
+   *
+   * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。
+   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 收起，不做任何计算。
+   */
+  (function (BCP) {
+    'use strict';
+  
+    var styles = BCP.styles;
+    var clamp = BCP.util.clamp;
+    var placement = BCP.placement;
+  
+    var FALLBACK_WIDTH = 252;
+    var FALLBACK_HEIGHT = 180;
+    var EDGE_GAP = 4;
+    /** 四面都放不下时的兜底落点：顶栏（64px）下方的左上角，远离右侧选集面板 */
+    var FALLBACK_LEFT = 4;
+    var FALLBACK_TOP = 72;
+  
+    /**
+     * @param {object} options
+     * @param {string} options.hostId            挂载点 id
+     * @param {{load:Function, save:Function}} options.positionStore  位置持久化
+     * @param {Function} options.onToggle        点收起按钮时回调
+     * @param {Function} [options.obstacleRect]  返回要避开的矩形（选集面板），null 表示没有
+     */
+    function createCard(options) {
+      var hostId = options.hostId;
+      var positionStore = options.positionStore;
+      var onToggle = options.onToggle || function () { };
+      var obstacleRect = options.obstacleRect || function () { return null; };
+  
+      var host = null;
+      var shadow = null;
+      var refs = {};
+      var dragging = null;
+      var openState = true;
+      var visible = true;
+  
+      function mount() {
+        if (host && host.isConnected) {
+          avoidObstacle();
+          return;
+        }
+  
+        host = document.createElement('div');
+        host.id = hostId;
+        // pointer-events:none 让宿主容器永不拦截点击，命中测试只发生在卡片本身上
+        host.style.cssText = 'position:fixed;z-index:2147483000;pointer-events:none;';
+  
+        var saved = positionStore.load();
+        if (saved) {
+          host.style.left = saved.left + 'px';
+          host.style.top = saved.top + 'px';
+        } else {
+          host.style.right = '20px';
+          host.style.bottom = '20px';
+        }
+  
+        shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<style>' + styles.CARD_CSS + '</style>' + styles.CARD_HTML;
+        (document.body || document.documentElement).appendChild(host);
+  
+        refs = {
+          card: shadow.getElementById('card'),
+          hd: shadow.getElementById('hd'),
+          tg: shadow.getElementById('tg'),
+          ttl: shadow.getElementById('ttl'),
+          pct: shadow.getElementById('pct'),
+          sub: shadow.getElementById('sub'),
+          fill: shadow.getElementById('fill'),
+          ep: shadow.getElementById('ep'),
+          cur: shadow.getElementById('cur'),
+          total: shadow.getElementById('total'),
+          rem: shadow.getElementById('rem'),
+          needLabel: shadow.getElementById('need-label'),
+          need: shadow.getElementById('need')
+        };
+  
+        refs.tg.addEventListener('click', function (e) {
+          e.stopPropagation();
+          onToggle();
+        });
+  
+        bindDrag();
+        applyOpen();
+        applyVisibility();
+        avoidObstacle();
+  
+        // 窗口尺寸变化后面板位置会变，重新算一次避让
+        window.addEventListener('resize', avoidObstacle);
+      }
+  
+      /**
+       * 卡片压在选集面板上的话挪开 —— 否则用户点选集条目点在卡片上，表现为「点不动」。
+       * 用户手动拖到面板上时也会被推开，这是刻意的：挡住选集入口比位置自由更重要。
+       */
+      function avoidObstacle() {
+        if (!host || !host.isConnected || dragging) return;
+  
+        var rect = host.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;   // 还没布局 / 被隐藏
+  
+        var obstacle = obstacleRect();
+        if (!obstacle) return;
+  
+        // 不相交就什么都不做：用户在空地上自己挑的位置，尊重它
+        var box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        if (!placement.overlaps(
+          { left: box.left, top: box.top, right: box.left + box.width, bottom: box.top + box.height },
+          obstacle
+        )) return;
+  
+        var next = placement.avoid(box, obstacle,
+          { width: window.innerWidth, height: window.innerHeight });
+  
+        // 四面都放不下（窗口极窄 / 面板几乎占满）：退到左上角。
+        // 宁可盖住画面，也不能盖住选集列表 —— 后者是必须能点的入口。
+        if (!next) next = { left: FALLBACK_LEFT, top: FALLBACK_TOP };
+  
+        var currentLeft = parseFloat(host.style.left);
+        var currentTop = parseFloat(host.style.top);
+        if (Math.abs(currentLeft - next.left) < 0.5 && Math.abs(currentTop - next.top) < 0.5) return;
+  
+        host.style.right = 'auto';
+        host.style.bottom = 'auto';
+        host.style.left = Math.round(next.left) + 'px';
+        host.style.top = Math.round(next.top) + 'px';
+      }
+  
+      function bindDrag() {
+        var handle = refs.hd;
+  
+        handle.addEventListener('pointerdown', function (e) {
+          if (e.button !== 0) return;
+          var rect = host.getBoundingClientRect();
+          dragging = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+  
+          // 从 right/bottom 定位切到 left/top，拖动时坐标才直观
+          host.style.right = 'auto';
+          host.style.bottom = 'auto';
+          host.style.left = rect.left + 'px';
+          host.style.top = rect.top + 'px';
+  
+          // 指针移出卡片后也要继续跟随，所以监听挂在 window 上；
+          // setPointerCapture 在 Shadow DOM 里不总是生效，不能只依赖它。
+          window.addEventListener('pointermove', onDragMove);
+          window.addEventListener('pointerup', onDragEnd);
+          window.addEventListener('pointercancel', onDragEnd);
+          try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 老内核忽略 */ }
+        });
+      }
+  
+      function onDragMove(e) {
+        if (!dragging) return;
+        var w = host.offsetWidth || FALLBACK_WIDTH;
+        var h = host.offsetHeight || FALLBACK_HEIGHT;
+        var x = clamp(e.clientX - dragging.dx, EDGE_GAP, window.innerWidth - w - EDGE_GAP);
+        var y = clamp(e.clientY - dragging.dy, EDGE_GAP, window.innerHeight - h - EDGE_GAP);
+        host.style.left = x + 'px';
+        host.style.top = y + 'px';
+      }
+  
+      function onDragEnd() {
+        if (!dragging) return;
+        dragging = null;
+  
+        window.removeEventListener('pointermove', onDragMove);
+        window.removeEventListener('pointerup', onDragEnd);
+        window.removeEventListener('pointercancel', onDragEnd);
+  
+        avoidObstacle();          // 拖到选集面板上就顺手推开，别挡住点选集
+        var rect = host.getBoundingClientRect();
+        positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });
+      }
+  
+      function applyOpen() {
+        if (!refs.card) return;
+        refs.card.classList.toggle('mini', !openState);
+        refs.tg.textContent = openState ? '−' : '+';
+      }
+  
+      /** 整块卡片显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */
+      function applyVisibility() {
+        if (!host) return;
+        host.style.display = visible ? '' : 'none';
+      }
+  
+      function setVisible(next) {
+        visible = !!next;
+        applyVisibility();
+      }
+  
+      /** 展开 / 收起（状态由调用方持有，这里只负责渲染） */
+      function setOpen(open) {
+        openState = !!open;
+        applyOpen();
+      }
+  
+      /** @param {object} vm presenter.toViewModel() 的结果 */
+      function paint(vm) {
+        if (!refs.pct) return;
+        avoidObstacle();
+  
+        refs.pct.textContent = vm.percentText.replace('%', '');
+        refs.fill.style.width = vm.fillWidth;
+        refs.sub.textContent = vm.summaryText;
+        refs.ep.textContent = vm.episodeText;
+        refs.cur.textContent = vm.currentText;
+        refs.total.textContent = vm.totalText;
+        refs.rem.textContent = vm.remainText;
+        refs.needLabel.textContent = vm.needLabel;
+        refs.need.textContent = vm.needText;
+        refs.ttl.textContent = vm.titleText;
+      }
+  
+      function setDark(isDark) {
+        if (refs.card) refs.card.classList.toggle('dark', !!isDark);
+      }
+  
+      function isMounted() {
+        return !!(host && host.isConnected && refs.pct);
+      }
+  
+      return {
+        mount: mount,
+        paint: paint,
+        setOpen: setOpen,
+        setDark: setDark,
+        setVisible: setVisible,
+        isMounted: isMounted
+      };
+    }
+  
+    BCP.card = { create: createCard };
+  })(__BCP__);
+
+  /* ===== src/app.js —— 编排：状态、主循环、把模块串起来 ===== */
+  /**  
+   * 应用编排：状态、主循环、以及把各模块串起来。  
+   *  
+   * 设计上这里只做三件事：  
+   *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）  
+   *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染  
+   *   3. 维护「展开状态」「夜间模式」这类跨模块的小状态  
+   */  
+  (function (BCP) {  
+    'use strict';  
+    
+    var util = BCP.util;  
+    var site = BCP.site;  
+    var collect = BCP.collect;  
+    var progress = BCP.progress;  
+    var presenter = BCP.presenter;  
+    var cardFactory = BCP.card;  
+    
+    var STORAGE_KEYS = { open: 'bcp.open', position: 'bcp.pos' };  
+    var DOM_IDS = { host: 'bcp-host' };  
+    
+    var TICK_INTERVAL = 800;        // 主循环间隔（ms）  
+    var BOOT_DELAY = 300;           // DOM 已就绪时稍等一下，让 B 站自己先渲染  
+    var RETRY_TICKS = 12;           // 前 12 个 tick 每次都重试，之后降频  
+    var RETRY_EVERY = 8;  
+    var THEME_CHECK_EVERY = 6;      // 每 6 个 tick 才重新判断夜间模式，省性能  
+    var MISS_HIDE_TICKS = 10;       // 连续这么多个 tick 拿不到数据，就把卡片藏起来  
+    
+    var model = null;  
+    var ticks = 0;  
+    var missTicks = 0;  
+    var lastHref = location.href;  
+    var darkState = null;  
+    var open = util.readStorage(STORAGE_KEYS.open) !== '0';  
+    var timer = null;  
+    
+    var positionStore = {  
+      load: function () {  
+        var raw = util.readStorage(STORAGE_KEYS.position);  
+        if (!raw) return null;  
+        try {  
+          var pos = JSON.parse(raw);  
+          if (typeof pos.left === 'number' && typeof pos.top === 'number') return pos;  
+        } catch (e) { /* 存坏了就当没存过 */ }  
+        return null;  
+      },  
+      save: function (pos) {  
+        util.writeStorage(STORAGE_KEYS.position, JSON.stringify(pos));  
+      }  
+    };  
+    
+    var card = cardFactory.create({  
+      hostId: DOM_IDS.host,  
+      positionStore: positionStore,  
+      obstacleRect: collect.panelRect,  
+      onToggle: function () { setOpen(!open); }  
+    });  
+    
+    /* ---------------- 状态 ---------------- */  
+    
+    function setOpen(next) {  
+      open = !!next;  
+      util.writeStorage(STORAGE_KEYS.open, open ? '1' : '0');  
+      card.setOpen(open);  
+      paint();  
+      if (open) card.mount();  
+    }  
+    
+    /* ---------------- 取数据 ---------------- */  
+    
+    function buildModel() {  
+      var next = collect.resolve();  
+      if (!next || next.episodes.length < 2) return;  
+    
+      var unchanged = model && model.key === next.key &&  
+        model.currentIndex === next.currentIndex &&  
+        model.episodes.length === next.episodes.length;  
+      if (unchanged) return;  
+    
+      model = next;  
+      missTicks = 0;  
+      card.mount();  
+      card.setOpen(open);  
+      card.setVisible(true);  
+      paint();  
+    }  
+    
+    /* ---------------- 渲染 ---------------- */  
+    
+    function updateTheme() {  
+      if (darkState !== null && ticks % THEME_CHECK_EVERY !== 0) return;  
+      var isDark = site.detectDark();  
+      if (isDark === darkState) return;  
+      darkState = isDark;  
+      card.setDark(isDark);  
+    }  
+    
+    function paint() {  
+      if (!model || !card.isMounted()) return;  
+    
+      var vm = presenter.toViewModel(progress.compute(model), { open: open });  
+      card.paint(vm);  
+      updateTheme();  
+    }  
+    
+    /* ---------------- 主循环 ---------------- */  
+    
+    function tick() {  
+      ticks++;  
+    
+      // B 站是 SPA：换集 / 换页不会刷新页面，只能靠 href 变化来判断  
+      if (location.href !== lastHref) {  
+        lastHref = location.href;  
+        model = null;  
+        ticks = 0;  
+        missTicks = 0;  
+        collect.invalidate();  
+        try { buildModel(); } catch (e) { /* 忽略，下个 tick 再试 */ }  
+        return;  
+      }  
+    
+      if (model) {  
+        paint();  
+      } else {  
+        missTicks++;  
+        // 长时间拿不到数据（换到非合集页 / 站点改版导致结构对不上）就把卡片藏掉，  
+        // 宁可什么都不显示，也不要挂着一张过期的进度在那儿骗人  
+        if (missTicks === MISS_HIDE_TICKS) card.setVisible(false);  
+    
+        if (ticks < RETRY_TICKS || ticks % RETRY_EVERY === 0) {  
+          // 选集列表可能是异步渲染的，模型没建起来就再试  
+          try { buildModel(); } catch (e) { /* 忽略 */ }  
+        }  
+      }  
+    }  
+    
+    function boot() {  
+      try { buildModel(); } catch (e) { /* 忽略 */ }  
+    }  
+    
+    function start() {  
+      card.setOpen(open);  
+    
+      timer = setInterval(function () {  
+        try { tick(); } catch (e) { /* 绝不打断页面 */ }  
+      }, TICK_INTERVAL);  
+    
+      if (document.readyState === 'loading') {  
+        document.addEventListener('DOMContentLoaded', boot, { once: true });  
+      } else {  
+        setTimeout(boot, BOOT_DELAY);  
+      }  
+    }  
+    
+    function stop() {  
+      if (timer) clearInterval(timer);  
+      timer = null;  
+    }  
+    
+    BCP.app = {  
+      start: start,  
+      stop: stop,  
+      buildModel: buildModel,  
+      setOpen: setOpen  
+    };  
+  })(__BCP__);
+  __BCP__.app.start();
+})();
