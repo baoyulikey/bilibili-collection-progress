@@ -6,7 +6,7 @@
  *
  * 明细区一共 7 行，分两组，口径别混：
  *   内容口径（一直在）  当前集数 / 本集进度 / 本集剩余时长 / 合集剩余时长 / 当前倍速
- *   折算口径（非 1x 才有）本集按 1.5x 预计 / 合集按 1.5x 预计
+ *   折算口径（非 1x 才有）本集剩余按 1.5x 预计 / 合集剩余按 1.5x 预计
  * 前一组回答「还剩多少内容」，后一组回答「按现在这个倍速，我还要坐多久」。
  */
 (function (BCP) {
@@ -79,11 +79,14 @@
       /**
        * 折算口径：按当前倍速实际还要多久。只有非 1x 才有增量信息
        * （1x 下两个数与「本集剩余时长 / 合集剩余时长」完全相同），所以整组两行一起收起。
+       *
+       * 标签里保留「剩余」二字：它跟上面的「本集剩余时长 / 合集剩余时长」是同一份剩余量，
+       * 只是换算成了「按这个倍速我还要坐多久」。少了这两个字，容易被读成「整集 / 整个合集」。
        */
       episodePredictText: episodePredictText,
       collectionPredictText: collectionPredictText,
-      episodePredictLabel: '本集按 ' + rateText + ' 预计',
-      collectionPredictLabel: '合集按 ' + rateText + ' 预计',
+      episodePredictLabel: '本集剩余按 ' + rateText + ' 预计',
+      collectionPredictLabel: '合集剩余按 ' + rateText + ' 预计',
       showPredict: !isFullSpeed,
 
       /** 合集顺序按钮：显示当前口径，点一下切换 */

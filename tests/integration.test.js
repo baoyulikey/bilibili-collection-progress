@@ -68,6 +68,8 @@ async function runPage(options) {
     remain: text('rem'),
     remEp: text('rem-ep'),
     rate: text('rate'),
+    // 非 1x 时倍速行与两行「预计」同属折算口径，数值一起标蓝（类名 predict 负责上色）
+    rateIsPredict: sr.getElementById('rate-row').classList.contains('predict'),
     epPredictLabel: text('ep-predict-label'),
     epPredict: text('ep-predict'),
     colPredictLabel: text('col-predict-label'),
@@ -108,9 +110,11 @@ test('合集页：首集看一半，面板数字正确', async () => {
   // 折算口径：63.75s ÷ 1.5 ≈ 43s
   assert.equal(result.epPredict, '00:43');
   assert.equal(result.colPredict, '11:46');
-  assert.equal(result.epPredictLabel, '本集按 1.5x 预计');
-  assert.equal(result.colPredictLabel, '合集按 1.5x 预计');
+  assert.equal(result.epPredictLabel, '本集剩余按 1.5x 预计');
+  assert.equal(result.colPredictLabel, '合集剩余按 1.5x 预计');
   assert.equal(result.rate, '1.5x');
+  // 非 1x 时倍速行和两行「预计」一起标蓝
+  assert.equal(result.rateIsPredict, true);
   // 非 1x 时两行「预计」都必须显示
   assert.notEqual(result.epPredictRowDisplay, 'none');
   assert.notEqual(result.colPredictRowDisplay, 'none');
@@ -133,6 +137,8 @@ test('多 P 页：集数与总时长按 pages 计算', async () => {
   assert.equal(result.colPredictRowDisplay, 'none');
   // 但倍速行永远显示，1x 写成 1.0x
   assert.equal(result.rate, '1.0x');
+  // 1x 没有折算可言，倍速行不标蓝（不带 predict）
+  assert.equal(result.rateIsPredict, false);
   // 内容口径的四行照常
   assert.equal(result.remEp, '00:26');
   assert.equal(result.remain, '16:35');
@@ -502,7 +508,7 @@ test('明细区行数：1x 5 行，非 1x 7 行，且没有重复标签', async 
   assert.deepEqual(
     fastRows.map((row) => row.querySelector('span').textContent),
     ['当前集数', '本集进度', '本集剩余时长', '合集剩余时长', '当前倍速',
-      '本集按 1.5x 预计', '合集按 1.5x 预计']
+      '本集剩余按 1.5x 预计', '合集剩余按 1.5x 预计']
   );
   fast.dom.window.close();
 });

@@ -93,6 +93,7 @@
         cur: shadow.getElementById('cur'),
         remEp: shadow.getElementById('rem-ep'),
         rem: shadow.getElementById('rem'),
+        rateRow: shadow.getElementById('rate-row'),
         rate: shadow.getElementById('rate'),
         epPredictRow: shadow.getElementById('ep-predict-row'),
         epPredictLabel: shadow.getElementById('ep-predict-label'),
@@ -346,6 +347,9 @@
 
       // 当前倍速永远显示（连 1.0x 也写出来），下面两行「按 1.5x 预计」只在非 1x 时才有意义
       refs.rate.textContent = vm.rateText;
+      // 非 1x 时倍速也属于「折算口径」：它和下面两行是同一套数（剩余 ÷ 倍速）的依据，
+      // 一起标蓝；1x 时没有折算可言，去掉这个类，回到常规黑色。
+      refs.rateRow.classList.toggle('predict', vm.showPredict);
       refs.epPredictLabel.textContent = vm.episodePredictLabel;
       refs.epPredict.textContent = vm.episodePredictText;
       refs.colPredictLabel.textContent = vm.collectionPredictLabel;

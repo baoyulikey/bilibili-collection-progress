@@ -58,8 +58,8 @@ test('toViewModel：非 1x 时两行「按 x 预计」按倍速折算', () => {
   // 合集 1058.75s ÷ 1.5 ≈ 706s = 11:46
   assert.equal(vm.collectionPredictText, '11:46');
 
-  assert.equal(vm.episodePredictLabel, '本集按 1.5x 预计');
-  assert.equal(vm.collectionPredictLabel, '合集按 1.5x 预计');
+  assert.equal(vm.episodePredictLabel, '本集剩余按 1.5x 预计');
+  assert.equal(vm.collectionPredictLabel, '合集剩余按 1.5x 预计');
   assert.equal(vm.showPredict, true);
 });
 

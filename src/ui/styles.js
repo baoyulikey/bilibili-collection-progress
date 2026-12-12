@@ -46,6 +46,9 @@
 .fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}
 .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
 .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
+/* predict = 「折算口径」那一组：非 1x 时的当前倍速 + 两行「按 x 预计」。
+   它们是一套数（剩余内容 ÷ 倍速），统一标蓝，跟上面内容口径的黑色数字区分开。
+   1x 时倍速行不带这个类，回到常规黑色 —— 那时它没有折算可言。 */
 .row.predict b{color:var(--blue)}
 .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}
 .order{flex:none;border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;
@@ -84,9 +87,9 @@
     <div class="row"><span>本集进度</span><b id="cur">-</b></div>
     <div class="row"><span>本集剩余时长</span><b id="rem-ep">-</b></div>
     <div class="row"><span>合集剩余时长</span><b id="rem">-</b></div>
-    <div class="row"><span>当前倍速</span><b id="rate">-</b></div>
-    <div class="row predict" id="ep-predict-row"><span id="ep-predict-label">本集按 1.5x 预计</span><b id="ep-predict">-</b></div>
-    <div class="row predict" id="col-predict-row"><span id="col-predict-label">合集按 1.5x 预计</span><b id="col-predict">-</b></div>
+    <div class="row" id="rate-row"><span>当前倍速</span><b id="rate">-</b></div>
+    <div class="row predict" id="ep-predict-row"><span id="ep-predict-label">本集剩余按 1.5x 预计</span><b id="ep-predict">-</b></div>
+    <div class="row predict" id="col-predict-row"><span id="col-predict-label">合集剩余按 1.5x 预计</span><b id="col-predict">-</b></div>
     <div class="ft">
       <span>按住标题可拖动</span>
       <button class="order" id="order" title="合集列表是倒序排列时，点这里切换">正序</button>
