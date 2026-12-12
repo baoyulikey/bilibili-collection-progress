@@ -2,11 +2,11 @@
 /**
  * 构建脚本。
  *
- * 产物（两份，都提交进仓库，别人 clone 下来不装依赖也能直接「加载已解压」）：
- *   content.js                              —— 扩展用，和 manifest.json 同级
+ * 产物（都提交进仓库，别人 clone 下来不装依赖也能直接用）：
+ *   extension/content.js                      —— 扩展用（与 manifest.json、icons 同一目录，
+ *                                                整个 extension/ 就是「加载已解压」要选的那个文件夹）
  *   dist/bilibili-collection-progress.user.js —— 油猴用（同一份代码 + metadata 头）
- *   dist/content.js                         —— 扩展用的副本（与根目录一致）
- *   dist/*.readable.js                      —— 未压缩版，只想读代码时看这份
+ *   dist/*.readable.js                        —— 未压缩版，只想读代码时看这份
  *
  * 为什么还要有一份 readable：
  *   Vue 运行时内联进来之后，压缩产物里有一大段框架代码，读起来毫无意义。
@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BUILD_DIR = path.join(ROOT, '.build');
 
 const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
-const manifest = readJson('manifest.json');
+const manifest = readJson('extension/manifest.json');
 const pkg = readJson('package.json');
 
 /** 油猴头：@grant none 是硬要求（不申请任何权限、不发任何网络请求） */
@@ -92,8 +92,7 @@ async function main() {
   const min = await bundle(true, 'min');
   const readable = await bundle(false, 'readable');
 
-  write('content.js', min);
-  write('dist/content.js', min);
+  write('extension/content.js', min);
   write('dist/bilibili-collection-progress.user.js', userscriptHeader('油猴 / Tampermonkey') + min);
   write('dist/bilibili-collection-progress.readable.js', userscriptHeader('油猴 / 可读版') + readable);
 

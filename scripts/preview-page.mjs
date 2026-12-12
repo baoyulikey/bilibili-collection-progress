@@ -64,7 +64,7 @@ const items = EPISODES.map((ep, i) => `
 const recommend = [1, 2, 3, 4].map((n) => `
       <div class="rec"><div class="rec-cover"></div><div class="rec-title">推荐视频 ${n}</div></div>`).join('');
 
-const bundle = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8');
+const bundle = fs.readFileSync(path.join(ROOT, 'extension/content.js'), 'utf8');
 
 const html = `<!DOCTYPE html>
 <html lang="zh-CN">

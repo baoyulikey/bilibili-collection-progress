@@ -16,10 +16,10 @@ import type { JSDOM } from 'jsdom';
 import { attachVideo, buildPage, createDom, type PageOptions, type VideoProps } from '../support/page';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const BUNDLE = path.join(ROOT, 'content.js');
+const BUNDLE = path.join(ROOT, 'extension/content.js');
 
 function loadBundle(): string {
-  if (!fs.existsSync(BUNDLE)) throw new Error('content.js 不存在，先执行 npm run build');
+  if (!fs.existsSync(BUNDLE)) throw new Error('extension/content.js 不存在，先执行 npm run build');
   return fs.readFileSync(BUNDLE, 'utf8');
 }
 

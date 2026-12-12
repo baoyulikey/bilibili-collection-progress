@@ -214,7 +214,7 @@ window.__INITIAL_STATE__ = {
 
 - 扩展的 content script 不支持 ESM；
 - 用户脚本只能是单文件；
-- 产物必须「加载已解压」就能用，所以 `content.js` 提交进仓库。
+- 产物必须「加载已解压」就能用，所以 `extension/`（清单 + 脚本 + 图标）整目录提交进仓库。
 
 2.0.0 起用 Vite 打成 IIFE（`scripts/build.mjs`），原因不再是「零依赖」，而是 Vue 单文件组件
 必须经过编译。仍然坚持的几条：
@@ -278,7 +278,7 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 测试页面由 `tests/support/page.ts` 现场生成，不提交真实页面 HTML
 （体积大，且是人家的页面内容）。结构对应关系见上文第 5 节。
 
-端到端这层**加载的是 `content.js` 产物而不是 `src/`**：这样构建链本身也在被测范围内
+端到端这层**加载的是 `extension/content.js` 产物而不是 `src/`**：这样构建链本身也在被测范围内
 （例如样式忘了 `?inline` 就会表现为卡片没有样式）。两个必须知道的写法：
 
 - 点击后要等一次宏任务再断言（Vue 的 DOM 更新是异步的）；
@@ -289,6 +289,52 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 | | 扩展版 | 油猴版 |
 | --- | --- | --- |
 | 运行环境 | content script（隔离世界） | Tampermonkey（页面世界，`@grant none`） |
-| 分发 | `manifest.json` + `content.js` | 单文件 `dist/*.user.js` |
+| 分发 | `extension/` 整目录（清单 + 脚本 + 图标） | 单文件 `dist/*.user.js` |
 | 更新 | 手动替换目录 / 商店 | Tampermonkey 自动更新（若发布到 GitHub） |
 | 权限 | 无（清单里不声明任何权限） | 无（不申请 GM API） |
+
+## 10. 目录结构
+
+```
+.
+├── extension/                     「加载已解压」要选的就是这个文件夹
+│   ├── manifest.json              扩展清单（MV3，不声明任何权限）
+│   ├── content.js                 构建产物（勿直接编辑）
+│   └── icons/
+├── src/
+│   ├── entry.ts                   入口：单实例守卫 + 启动
+│   ├── app.ts                     编排：状态、主循环、顺序记忆
+│   ├── types.ts                   model / stats / vm / rect
+│   ├── core/                      纯逻辑，零 Vue 依赖
+│   │   ├── util.ts  storage.ts  duration.ts
+│   │   ├── site.ts                站点适配层（唯一认识 B 站的地方）
+│   │   ├── collect.ts  progress.ts
+│   │   └── placement.ts           落点（纯几何）
+│   └── ui/
+│       ├── Card.vue  card.css     模板与样式（无 style 块，样式走 ?inline）
+│       ├── view-model.ts          stats -> 界面文案
+│       ├── usePlacement.ts        宿主定位（避让 / 夹紧 / nextTick 后量尺寸）
+│       ├── useDrag.ts             标题栏拖动
+│       ├── shield.ts              事件不冒泡到页面
+│       └── mount.ts               挂 Shadow DOM + 挂 Vue，导出命令式句柄
+├── dist/                          油猴版与可读版产物
+├── scripts/                       build.mjs / check-bundle.mjs / preview-page.mjs
+├── tests/                         Vitest：core / ui / page 三层
+└── docs/
+```
+
+`scripts/build.mjs` 是唯一写 `extension/content.js` 的地方：改完 `src/` 跑 `npm run build`，
+产物就落在 `extension/` 里，扩展那边点一下刷新即可。**不要手改 `extension/content.js`，每次构建都会被覆盖。**
+
+## 11. 常见改动位置
+
+| 想改 | 改哪里 |
+| --- | --- |
+| 默认位置 / 边距 | `src/ui/mount.ts` 顶部的 `ANCHOR_RIGHT` / `ANCHOR_BOTTOM` |
+| 默认就展开 | `src/ui/mount.ts` 里 `const open = ref(false)` 改成 `true` |
+| 不要自动避让 | `src/core/collect.ts` 的 `obstacles()` 里去掉播放器 / 面板（去掉面板后会挡住点选集） |
+| 避让优先级（谁更「不能让」） | `src/core/collect.ts` 的 `OBSTACLE_WEIGHT` |
+| 配色 | `src/ui/card.css` 的 `--blue` 与 `.card.dark` |
+| 收起态样式（宽度 / 标题栏 / 百分比） | `src/ui/card.css` 的 `.card.folded`、`.hd`、`.hdpct` |
+| `−` `+` 图标 | `src/ui/Card.vue` 里 `#fold` 按钮的插值 |
+| 百分比小数位 | `src/core/duration.ts` 的 `formatPercent` |
