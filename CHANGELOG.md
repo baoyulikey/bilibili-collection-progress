@@ -1,5 +1,38 @@
 # 更新记录
 
+## 2.0.0
+
+界面层用 Vue 3 + TypeScript 重写。**用户看到的东西一模一样** —— 数字、文案、行序、配色、
+拖动 / 折叠 / 关闭 / 顺序切换的行为全部不变，四张截图逐张对过。改的是「怎么写」。
+
+- **卡片从手写 DOM 改成单文件组件**：`ui/card.js` + `ui/styles.js`（约 500 行）拆成
+  `Card.vue`（结构）+ `card.css`（样式）+ 三个组合式函数（定位 / 拖动 / 事件隔断）。
+  原来 7 处 `textContent` 赋值、4 处 `style.display`、3 处 `classList.toggle` 全部消失，
+  改成模板里的 `{{ }}` / `v-show` / `:class`。
+  顺带消掉两类已经踩过的坑：**「图标被整块覆盖抹掉」和「重复 id 只更新第一个」从此写不出来**。
+- **全项目 TypeScript 化，核心层保持纯函数**：`core/` 六个模块改成 `.ts`，逻辑一行没改，
+  只加类型与收窄。禁止 `as any`，读 `__INITIAL_STATE__` 一律走 `unknown` + 判空。
+  环境（document / window / location）改成**外部注入**：`createSite(env)` → `createCollect(site)`
+  → `createProgress(site)`，测试不用再 stub 全局变量。
+- **构建换成 Vite（零依赖拼接 → 标准打包）**：产物仍是**单文件 IIFE**，Vue 运行时整个内联，
+  依旧零权限、零网络请求，扩展「加载已解压」照旧可用。`content.js` 从 71 KB 变成约 90 KB，
+  gzip 约 30 KB。另出一份不压缩的 `dist/*.readable.js`，守住「打开就能读懂」的初衷。
+- **测试 64 → 65 个，换到 Vitest**：分层为 `core`（纯逻辑）/ `ui`（文案）/ `page`（jsdom 里跑
+  **构建产物**做端到端）。新增「展开后重新落点」一条，锁住「展开变高后不再压住播放器」。
+- **新增产物体检 `npm run check`**：断言产物里没有 `new Function` / `eval(`（MV3 的 CSP 会拦）、
+  宿主只有一个、`manifest` 与 `package` 版本一致、7 行明细的 id 一个不缺。
+  `npm run verify` = 类型检查 + 构建 + 产物体检 + 测试。
+
+三个这次真实踩到的坑，记下来免得再犯：
+
+1. **Vite 库模式不会替换 `process.env.NODE_ENV`**，产物在浏览器里第一次调 Vue 就抛
+   `process is not defined`，卡片整块不显示。要在 `vite.config.ts` 里显式 `define` 成 `"production"`。
+2. **不能用 `requestAnimationFrame` 量尺寸**：rAF 与「Vue 已经把新 DOM 画上去」之间没有先后保证，
+   无头浏览器 / 后台标签页里回调可能压根不跑，`queued` 卡住之后再也不会布局 ——
+   表现就是「展开后卡片变高了，却还压在播放器上」。改用 `nextTick`，语义正好是「这批更新做完之后」。
+3. **样式不能走 SFC 的 `<style>`**：它会被注入 `document.head`，等于往 B 站页面里写了全局 CSS，
+   违背「只插一个宿主」的底线。改成 `card.css?inline` 读成字符串，塞进 Shadow DOM。
+
 ## 1.9.2
 
 - **顺序按钮左侧加了 `↑↓` 图标**：光有「正序」两个字，看起来像状态标签而不是可点的按钮；

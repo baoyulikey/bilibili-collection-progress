@@ -5,25 +5,52 @@
  * 而是按已知结构造一份等价的最小 DOM + 内联状态，
  * 结构对应关系见 docs/ARCHITECTURE.md「页面结构依赖」一节。
  */
-'use strict';
 
-const { JSDOM } = require('jsdom');
+import { JSDOM } from 'jsdom';
 
-const BVID = 'BV1test00001';
-const SEASON_ID = 900001;
+export const BVID = 'BV1test00001';
+export const SEASON_ID = 900001;
 
-function formatDuration(seconds) {
+export interface EpisodeSpec {
+  duration: number;
+  title?: string;
+}
+
+export interface PageOptions {
+  /** season = 合集（ugc_season），pages = 多 P */
+  mode?: 'season' | 'pages';
+  durations: EpisodeSpec[];
+  currentIndex?: number;
+  /** false 用来测 DOM 兜底 */
+  withState?: boolean;
+  url?: string;
+}
+
+export interface VideoProps {
+  duration?: number;
+  currentTime?: number;
+  paused?: boolean;
+  ended?: boolean;
+  playbackRate?: number;
+}
+
+interface BuiltEpisode {
+  cid: number;
+  duration: number;
+  title: string;
+}
+
+function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 /** 造一份 __INITIAL_STATE__，字段与真实页面一致（只保留本项目用到的） */
-function buildState(options) {
-  const { mode, episodes, currentIndex } = options;
-  const current = episodes[currentIndex];
+function buildState(mode: 'season' | 'pages', episodes: BuiltEpisode[], currentIndex: number): unknown {
+  const current = episodes[currentIndex] as BuiltEpisode;
 
-  const videoData = {
+  const videoData: Record<string, unknown> = {
     bvid: BVID,
     cid: current.cid,
     videos: episodes.length,
@@ -50,14 +77,10 @@ function buildState(options) {
     }));
   }
 
-  return {
-    cid: current.cid,
-    p: currentIndex + 1,
-    videoData
-  };
+  return { cid: current.cid, p: currentIndex + 1, videoData };
 }
 
-function buildList(episodes, currentIndex) {
+function buildList(episodes: BuiltEpisode[], currentIndex: number): string {
   const items = episodes.map((ep) => `
         <div class="video-pod__item">
           <div class="simple-base-item">
@@ -83,25 +106,18 @@ function buildList(episodes, currentIndex) {
     </div>`;
 }
 
-/**
- * @param {object} options
- * @param {'season'|'pages'} options.mode
- * @param {Array<{duration:number,title:string}>} options.durations 每集时长（秒）与标题
- * @param {number} [options.currentIndex=0]
- * @param {boolean} [options.withState=true] 是否写入内联状态（false 用来测 DOM 兜底）
- */
-function buildPage(options) {
-  const mode = options.mode || 'season';
-  const currentIndex = options.currentIndex || 0;
+export function buildPage(options: PageOptions): string {
+  const mode = options.mode ?? 'season';
+  const currentIndex = options.currentIndex ?? 0;
   const withState = options.withState !== false;
 
-  const episodes = options.durations.map((item, i) => ({
+  const episodes: BuiltEpisode[] = options.durations.map((item, i) => ({
     cid: 100000 + i,
     duration: item.duration,
-    title: item.title || `第 ${i + 1} 集`
+    title: item.title ?? `第 ${i + 1} 集`
   }));
 
-  const state = buildState({ mode, episodes, currentIndex });
+  const state = buildState(mode, episodes, currentIndex);
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -114,18 +130,17 @@ function buildPage(options) {
 </html>`;
 }
 
-/** 建 jsdom，并挂一个可控的 <video>（jsdom 里 duration 默认是 NaN，必须自己定义） */
-function createDom(html, url) {
-  const dom = new JSDOM(html, {
-    url: url || `https://www.bilibili.com/video/${BVID}/`,
+/** 建 jsdom（runScripts: outside-only，脚本由测试自己注入） */
+export function createDom(html: string, url?: string): JSDOM {
+  return new JSDOM(html, {
+    url: url ?? `https://www.bilibili.com/video/${BVID}/`,
     runScripts: 'outside-only',
     pretendToBeVisual: true
   });
-
-  return dom;
 }
 
-function attachVideo(document, props = {}) {
+/** jsdom 里 <video> 的 duration 默认是 NaN，必须自己定义 */
+export function attachVideo(document: Document, props: VideoProps = {}): HTMLVideoElement {
   const values = {
     duration: 200,
     currentTime: 0,
@@ -145,11 +160,4 @@ function attachVideo(document, props = {}) {
   return video;
 }
 
-module.exports = {
-  BVID,
-  SEASON_ID,
-  buildPage,
-  createDom,
-  attachVideo,
-  formatDuration
-};
+export { formatDuration };

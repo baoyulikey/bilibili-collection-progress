@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+/**
+ * 构建脚本。
+ *
+ * 产物（两份，都提交进仓库，别人 clone 下来不装依赖也能直接「加载已解压」）：
+ *   content.js                              —— 扩展用，和 manifest.json 同级
+ *   dist/bilibili-collection-progress.user.js —— 油猴用（同一份代码 + metadata 头）
+ *   dist/content.js                         —— 扩展用的副本（与根目录一致）
+ *   dist/*.readable.js                      —— 未压缩版，只想读代码时看这份
+ *
+ * 为什么还要有一份 readable：
+ *   Vue 运行时内联进来之后，压缩产物里有一大段框架代码，读起来毫无意义。
+ *   把业务代码单独留一份不压缩的，既守住了「打开就能读懂」的初衷，
+ *   又不会让用户装一个 140KB 的未压缩脚本。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BUILD_DIR = path.join(ROOT, '.build');
+
+const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+const manifest = readJson('manifest.json');
+const pkg = readJson('package.json');
+
+/** 油猴头：@grant none 是硬要求（不申请任何权限、不发任何网络请求） */
+function userscriptHeader(target) {
+  return `// ==UserScript==
+// @name         ${manifest.name}
+// @name:zh-CN   ${manifest.name}
+// @namespace    ${pkg.name}
+// @version      ${manifest.version}
+// @description  ${manifest.description}
+// @author       ${pkg.author}
+// @homepageURL  ${pkg.homepage}
+// @supportURL   ${pkg.homepage}/issues
+// @match        https://www.bilibili.com/video/*
+// @match        https://www.bilibili.com/list/*
+// @run-at       document-idle
+// @grant        none
+// @noframes
+// ==/UserScript==
+
+/*!
+ * ${manifest.name} —— ${target}
+ * ${manifest.description}
+ * 版本 ${manifest.version}
+ *
+ * 本文件由 scripts/build.mjs 从 src/ 自动生成，请勿直接编辑。
+ * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
+ */
+`;
+}
+
+async function bundle(minify, label) {
+  const outDir = path.join(BUILD_DIR, label);
+
+  await build({
+    configFile: path.join(ROOT, 'vite.config.ts'),
+    logLevel: 'warn',
+    build: {
+      minify,
+      outDir,
+      emptyOutDir: true,
+      lib: {
+        entry: path.join(ROOT, 'src/entry.ts'),
+        name: 'BilibiliCollectionProgress',
+        formats: ['iife'],
+        fileName: () => 'content.js'
+      }
+    }
+  });
+
+  return fs.readFileSync(path.join(outDir, 'content.js'), 'utf8');
+}
+
+function write(relPath, content) {
+  const full = path.join(ROOT, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+
+  const kb = (Buffer.byteLength(content, 'utf8') / 1024).toFixed(1);
+  console.log(`  ✓ ${relPath.padEnd(48)} ${kb} KB`);
+}
+
+async function main() {
+  console.log(`构建 ${manifest.name} v${manifest.version}`);
+
+  const min = await bundle(true, 'min');
+  const readable = await bundle(false, 'readable');
+
+  write('content.js', min);
+  write('dist/content.js', min);
+  write('dist/bilibili-collection-progress.user.js', userscriptHeader('油猴 / Tampermonkey') + min);
+  write('dist/bilibili-collection-progress.readable.js', userscriptHeader('油猴 / 可读版') + readable);
+
+  fs.rmSync(BUILD_DIR, { recursive: true, force: true });
+  console.log(`  版本：${manifest.version}（零权限、零网络请求）`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

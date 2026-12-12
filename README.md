@@ -99,7 +99,9 @@ QQ 浏览器 22.x 把「加载已解压」入口封了（`qqbrowser://extensions
 | Firefox | ✅ | ❌（清单格式不同） |
 | Safari | ✅（Userscripts 等） | ❌ |
 
-脚本最低要求 Chromium 88（不用可选链，产物不压缩），**不联网、不声明任何权限**。
+脚本最低要求 Chromium 88，**不联网、不声明任何权限**。
+2.0.0 起用 Vue 3 + TypeScript 重写了界面层，产物因此压缩过（约 90 KB，gzip 约 30 KB）；
+只想读源码的话，`dist/bilibili-collection-progress.readable.js` 是同一份代码的未压缩版。
 
 ## 支持范围
 
@@ -115,10 +117,15 @@ QQ 浏览器 22.x 把「加载已解压」入口封了（`qqbrowser://extensions
 需要 Node 18+。
 
 ```bash
-npm install        # 只装 jsdom，用于测试
-npm run build      # src/ -> content.js + dist/*.user.js
-npm test           # 64 个用例，含 jsdom 端到端
+npm install        # Vue 3 / Vite / TypeScript / Vitest
+npm run build      # src/ -> content.js + dist/*.user.js（含 readable 版）
+npm test           # 65 个用例，含 jsdom 端到端
+npm run verify     # 类型检查 + 构建 + 产物体检 + 测试，提交前跑这个
+npm run dev:preview     # 生成一张假 B 站页（含卡片），浏览器打开调样式
 ```
+
+第一次 `npm install` 会装一百多个包（Vue 与 Vite 的依赖树），这是 Vue 化的固定成本；
+好处是 `content.js` 仍然是提交进仓库的产物，克隆下来不装依赖也能直接「加载已解压」。
 
 ### 源码结构
 
@@ -127,49 +134,59 @@ npm test           # 64 个用例，含 jsdom 端到端
 ├── manifest.json                     扩展清单（MV3，无权限声明）
 ├── content.js                        构建产物：扩展用（勿直接编辑）
 ├── src/
-│   ├── app.js                        编排：状态、主循环、模块装配
-│   ├── core/
-│   │   ├── util.js                   工具函数
-│   │   ├── duration.js               时长 / 百分比格式化
-│   │   ├── site.js                   站点适配层（唯一认识 B 站的地方）
-│   │   ├── collect.js                采集编排（优先级 + 缓存）
-│   │   ├── progress.js               进度计算
-│   │   └── placement.js              浮层避让（纯几何）
+│   ├── entry.ts                      入口：单实例守卫 + 启动
+│   ├── app.ts                        编排：状态、主循环、顺序记忆
+│   ├── types.ts                      model / stats / vm / rect 的类型
+│   ├── core/                         纯逻辑，零 Vue 依赖
+│   │   ├── util.ts                   纯函数工具
+│   │   ├── storage.ts                localStorage + JSON 容错
+│   │   ├── duration.ts               时长 / 百分比格式化
+│   │   ├── site.ts                   站点适配层（唯一认识 B 站的地方）
+│   │   ├── collect.ts                采集编排（优先级 + 缓存）
+│   │   ├── progress.ts               进度计算
+│   │   └── placement.ts              浮层避让（纯几何）
 │   └── ui/
-│       ├── styles.js                 卡片的 CSS / HTML
-│       ├── presenter.js              stats -> 界面文案（view-model）
-│       └── card.js                   悬浮卡片（Shadow DOM + 拖动 + 避让）
+│       ├── Card.vue                  卡片模板（无 style 块）
+│       ├── card.css                  卡片样式（?inline 注入 Shadow DOM）
+│       ├── view-model.ts             stats -> 界面文案
+│       ├── usePlacement.ts           宿主定位（避让 / 夹紧 / nextTick 后量尺寸）
+│       ├── useDrag.ts                标题栏拖动
+│       ├── shield.ts                 事件不冒泡到页面
+│       └── mount.ts                  挂 Shadow DOM + 挂 Vue，导出命令式句柄
 ├── scripts/
-│   ├── build.js                      零依赖构建（顺序拼接 + 外壳）
-│   └── modules.js                    模块清单（构建与测试共用）
-├── tests/                            单元 + 端到端测试
+│   ├── build.mjs                     Vite 打包 + 油猴头 + readable 产物
+│   ├── check-bundle.mjs              产物体检（CSP / 单宿主 / 版本 / 7 行 id）
+│   └── preview-page.mjs              生成假页面（截图用）
+├── tests/                            Vitest：core / ui / page 三层
 ├── dist/
 │   ├── content.js                    构建产物副本
-│   └── bilibili-collection-progress.user.js
+│   ├── bilibili-collection-progress.user.js
+│   └── bilibili-collection-progress.readable.js
 ├── docs/
-│   ├── ARCHITECTURE.md               数据流、口径、设计决定
+│   ├── ARCHITECTURE.md               数据流、口径、Vue 边界
+│   ├── REFACTOR-VUE3-TS.md           2.0.0 的重构方案与结果
 │   └── screenshots/
 └── icons/
 ```
 
 **改代码的流程**：改 `src/` → `npm run build` → 刷新页面。不要直接改 `content.js`，它每次构建都会被覆盖。
 
-**为什么不用打包器**：扩展的 content script 不支持 ESM，而产物又必须「加载已解压」就能读、
-用户脚本还必须单文件。所以用零依赖的顺序拼接，产物不压缩、不混淆，谁都能直接读。
+**为什么用 Vite 却还坚持单文件**：扩展的 content script 不支持 ESM、用户脚本只能单文件、
+产物还必须开箱可用。Vue 的运行时要整个内联进去，所以只能在「多文件源码 → 单文件产物」这条路上走。
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ### 自定义
 
 | 想改 | 改哪里 |
 | --- | --- |
-| 默认位置 / 边距 | `src/ui/card.js` 顶部的 `ANCHOR_RIGHT` / `ANCHOR_BOTTOM` |
-| 默认就展开 | `src/ui/card.js` 里把 `var open = false` 改成 `true` |
-| 不要自动避让 | `src/core/collect.js` 的 `obstacles()` 里去掉播放器 / 面板（去掉面板后会挡住点选集） |
-| 避让优先级（谁更「不能让」） | `src/core/collect.js` 的 `OBSTACLE_WEIGHT` |
-| 配色 | `src/ui/styles.js` 里的 `--blue` 与 `.card.dark` 规则 |
-| 收起态的样式（宽度 / 标题栏 / 百分比） | `src/ui/styles.js` 的 `.card.folded`、`.hd`、`.hdpct` |
-| `−` `+` `×` 的图标 | `src/ui/card.js` 顶部的 `ICON_FOLD` / `ICON_OPEN` 与 `.mini.close` |
-| 百分比小数位 | `src/core/duration.js` 的 `formatPercent` |
+| 默认位置 / 边距 | `src/ui/mount.ts` 顶部的 `ANCHOR_RIGHT` / `ANCHOR_BOTTOM` |
+| 默认就展开 | `src/ui/mount.ts` 里 `const open = ref(false)` 改成 `true` |
+| 不要自动避让 | `src/core/collect.ts` 的 `obstacles()` 里去掉播放器 / 面板（去掉面板后会挡住点选集） |
+| 避让优先级（谁更「不能让」） | `src/core/collect.ts` 的 `OBSTACLE_WEIGHT` |
+| 配色 | `src/ui/card.css` 里的 `--blue` 与 `.card.dark` 规则 |
+| 收起态的样式（宽度 / 标题栏 / 百分比） | `src/ui/card.css` 的 `.card.folded`、`.hd`、`.hdpct` |
+| `−` `+` 的图标 | `src/ui/Card.vue` 里 `#fold` 按钮的插值 |
+| 百分比小数位 | `src/core/duration.ts` 的 `formatPercent` |
 
 ## 常见问题
 

@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      1.9.2
+// @version      2.0.0
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -15,1714 +15,30 @@
 // ==/UserScript==
 
 /*!
- * B站合集总进度 —— Chrome / Edge 扩展
+ * B站合集总进度 —— 油猴 / Tampermonkey
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.9.2
+ * 版本 2.0.0
  *
- * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
+ * 本文件由 scripts/build.mjs 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
  */
-(function () {
-  'use strict';
-
-  /* 同一个页面只允许一个实例：扩展版与油猴版共用这段判断。
-     用 DOM 属性做跨世界标记（扩展的隔离世界与页面共享同一棵 DOM）。 */
-  if (window.__BCP_CS__) return;
-  window.__BCP_CS__ = true;
-  try {
-    if (document.documentElement.getAttribute('data-bcp') === '1') return;
-    document.documentElement.setAttribute('data-bcp', '1');
-  } catch (e) { /* 极早期执行时 documentElement 可能还不可用，忽略 */ }
-
-  var __BCP__ = {};
-
-  /* ===== src/core/util.js —— 工具函数（clamp / 补零 / 安全转数字 / 存储读写） ===== */
-  /**
-   * 通用工具函数。
-   *
-   * 约定：所有模块都以 IIFE 形式挂到共享命名空间 __BCP__ 上，
-   * 由 scripts/build.js 按固定顺序拼接成一个文件（扩展与油猴版共用同一份）。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    /** 把 value 约束在 [min, max] 区间内 */
-    function clamp(value, min, max) {
-      return Math.min(Math.max(value, min), max);
-    }
-  
-    /** 个位数补零：7 -> "07" */
-    function pad2(n) {
-      return String(n).padStart(2, '0');
-    }
-  
-    /** 安全转数字：非数字一律当 0，避免 NaN 污染后续计算 */
-    function toNumber(value) {
-      var n = Number(value);
-      return isFinite(n) ? n : 0;
-    }
-  
-    /** 读 localStorage：隐私模式 / 禁用存储时会抛错，这里吞掉 */
-    function readStorage(key) {
-      try {
-        return window.localStorage.getItem(key);
-      } catch (e) {
-        return null;
-      }
-    }
-  
-    function writeStorage(key, value) {
-      try {
-        window.localStorage.setItem(key, value);
-      } catch (e) {
-        /* 写不进去不影响功能，静默失败 */
-      }
-    }
-  
-    BCP.util = {
-      clamp: clamp,
-      pad2: pad2,
-      num: toNumber,
-      readStorage: readStorage,
-      writeStorage: writeStorage
-    };
-  })(__BCP__);
-
-  /* ===== src/core/duration.js —— 时长与百分比的解析、格式化 ===== */
-  /**
-   * 时间与百分比的解析、格式化。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    var clamp = BCP.util.clamp;
-    var num = BCP.util.num;
-    var pad2 = BCP.util.pad2;
-  
-    /** 匹配 "12:34" 或 "1:02:03" */
-    var DURATION_RE = /(\d{1,3}(?::\d{1,2}){1,2})/;
-  
-    /**
-     * 从任意文本里抠出一个时长，返回秒数。
-     * "04:15" -> 255、"1:02:03" -> 3723、解析不到 -> 0
-     */
-    function parseDuration(text) {
-      if (!text) return 0;
-      var matched = String(text).match(DURATION_RE);
-      if (!matched) return 0;
-  
-      var parts = matched[1].split(':').map(Number);
-      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-      if (parts.length === 2) return parts[0] * 60 + parts[1];
-      return 0;
-    }
-  
-    /** 秒数 -> "mm:ss"，超过一小时 -> "h:mm:ss" */
-    function formatDuration(seconds) {
-      var total = Math.max(0, Math.round(num(seconds)));
-      var h = Math.floor(total / 3600);
-      var m = Math.floor((total % 3600) / 60);
-      var s = total % 60;
-      return h > 0 ? h + ':' + pad2(m) + ':' + pad2(s) : pad2(m) + ':' + pad2(s);
-    }
-  
-    /**
-     * 百分比文案：小于 10% 时保留两位小数（0.03% 不会被显示成 0.0%），
-     * 其余保留一位。
-     */
-    function formatPercent(percent) {
-      var p = clamp(percent, 0, 100);
-      return (p > 0 && p < 10 ? p.toFixed(2) : p.toFixed(1)) + '%';
-    }
-  
-    BCP.duration = {
-      parseDuration: parseDuration,
-      formatDuration: formatDuration,
-      formatPercent: formatPercent
-    };
-  })(__BCP__);
-
-  /* ===== src/core/site.js —— 站点适配层：唯一认识 B 站的地方（改版只改它） ===== */
-  /**
-   * 站点适配层 —— 全项目唯一「认识 B 站」的地方。
-   *
-   * 为什么单独一层：
-   *   1. B 站改版（换类名、换状态字段）时只改这个文件，UI 层与计算层一行都不用动；
-   *   2. 这里所有读取都被 try/catch 包住，结构对不上就返回 null —— 表现是「卡片不显示」，
-   *      绝不抛错、绝不修改页面上的任何节点；
-   *   3. 输出的是与站点无关的通用结构，上层不需要知道 B 站长什么样。
-   *
-   * 对外只输出三种通用数据：
-   *   model = { episodes: [{ cid, duration, title }], currentIndex, key, source }
-   *   rect  = { left, top, right, bottom }
-   *   media = { currentTime, duration, rate }
-   *
-   * 想适配新版 B 站 / 换个同结构的站点：只改下面「页面结构知识」这一段。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    var num = BCP.util.num;
-    var clamp = BCP.util.clamp;
-    var parseDuration = BCP.duration.parseDuration;
-  
-    /* ================================================================== *
-     * 页面结构知识（唯一需要跟着 B 站改的地方）
-     * ================================================================== */
-  
-    /** 页面内联状态：<script>window.__INITIAL_STATE__ = {...}</script> */
-    var STATE_KEY = '__INITIAL_STATE__';
-  
-    /** 状态里的字段路径 */
-    var FIELD = {
-      root: 'videoData',
-      season: 'ugc_season',
-      sections: 'sections',
-      episodes: 'episodes',
-      arc: 'arc',
-      pages: 'pages'
-    };
-  
-    /** 选集标题里的「（3/25）」计数节点 */
-    var AMOUNT_SELECTOR = '.amt';
-  
-    /**
-     * 选集列表的已知结构，按优先级尝试。
-     * items = 每一集，header = 含「当前/总数」的头部。
-     */
-    var DOM_GROUPS = [
-      { items: '.video-pod__list .video-pod__item', header: '.video-pod__header' },
-      { items: '.video-pod__list > li', header: '.video-pod__header' },
-      { items: '.video-section-list .video-section-list-item', header: '.video-section-list' },
-      { items: '.list-box .video-item', header: '.list-box' },
-      { items: '.cur-list .video-item', header: '.cur-list' }
-    ];
-  
-    /** 选集面板容器（给卡片避让用），顺序 = 优先级 */
-    var PANEL_SELECTORS = ['.video-pod', '.video-section-list', '.list-box', '.cur-list'];
-  
-    /** 主播放器容器：页面里可能还有预览、弹窗、广告等其它 <video> */
-    var PLAYER_SELECTOR = '#bilibili-player';
-  
-    /** 夜间模式的类名（站点可能加在 body 或 html 上） */
-    var DARK_CLASSES = ['dark'];
-  
-    /** 判定阈值 */
-    var LIMITS = {
-      minEpisodes: 2,        // 少于两集不算合集
-      maxEpisodes: 500,      // 解析异常时防止拿到上万条
-      durationCoverage: 0.5, // 时长缺失超过一半就认为数据不可靠
-      maxTitleLength: 80,
-      minPanelWidth: 80,     // 小于这个尺寸的容器不算「展开着的面板」
-      minPanelHeight: 40,
-      minPlayerWidth: 240,   // 小于这个尺寸的不算主播放器（预览窗、广告位）
-      minPlayerHeight: 120,
-      darkLuminance: 0.45    // 背景亮度低于这个值当夜间模式
-    };
-  
-    /* ================================================================== *
-     * A. 数据源一：页面内联状态
-     * ================================================================== */
-  
-    /**
-     * 从 text 的 from 位置开始，找到第一个完整的 JSON 对象字面量。
-     * 用花括号配对扫描（跳过字符串里的括号和转义），这样即使后面还跟着别的代码也能截准。
-     */
-    function extractFirstObject(text, from) {
-      var start = text.indexOf('{', from);
-      if (start < 0) return null;
-  
-      var depth = 0;
-      var inString = false;
-      var escaped = false;
-      var quote = '';
-  
-      for (var i = start; i < text.length; i++) {
-        var ch = text.charAt(i);
-  
-        if (inString) {
-          if (escaped) { escaped = false; continue; }
-          if (ch === '\\') { escaped = true; continue; }
-          if (ch === quote) inString = false;
-          continue;
-        }
-  
-        if (ch === '"' || ch === "'") { inString = true; quote = ch; continue; }
-        if (ch === '{') depth++;
-        else if (ch === '}') {
-          depth--;
-          if (depth === 0) return text.slice(start, i + 1);
-        }
-      }
-      return null;
-    }
-  
-    /**
-     * 解析一段包含 __INITIAL_STATE__ 的脚本文本。
-     * B 站偶尔会写入裸 undefined（不是合法 JSON），这里先原样解析，失败再把 `:undefined` 修成 null。
-     */
-    function parseStateText(text) {
-      if (!text) return null;
-  
-      var at = text.indexOf(STATE_KEY);
-      if (at < 0) return null;
-  
-      var eq = text.indexOf('=', at);
-      if (eq < 0) return null;
-  
-      var raw = extractFirstObject(text, eq);
-      if (!raw) return null;
-  
-      try { return JSON.parse(raw); } catch (e) { /* 继续兜底 */ }
-      try { return JSON.parse(raw.replace(/([:,\[])\s*undefined/g, '$1null')); } catch (e) { /* 放弃 */ }
-      return null;
-    }
-  
-    /** 扫一遍页面脚本，找第一个能解析且带视频数据的状态对象 */
-    function readState() {
-      try {
-        var scripts = document.getElementsByTagName('script');
-        for (var i = 0; i < scripts.length; i++) {
-          var text = scripts[i].textContent;
-          if (!text || text.indexOf(STATE_KEY) < 0) continue;
-  
-          var state = parseStateText(text);
-          if (state && state[FIELD.root]) return state;
-        }
-      } catch (e) { /* 页面结构异常：当作没有状态，交给 DOM 兜底 */ }
-      return null;
-    }
-  
-    /** 合集 / 多 P 的 episodes 摊平成统一数组 */
-    function readSeason(state, video) {
-      var season = video[FIELD.season];
-      if (!season || !season[FIELD.sections] || !season[FIELD.sections].length) return null;
-  
-      var episodes = [];
-      var sections = season[FIELD.sections];
-  
-      for (var s = 0; s < sections.length; s++) {
-        var list = sections[s] && sections[s][FIELD.episodes];
-        if (!list || !list.length) continue;
-  
-        for (var e = 0; e < list.length; e++) {
-          var item = list[e] || {};
-          var arc = item[FIELD.arc] || {};
-          episodes.push({
-            cid: num(item.cid),
-            duration: num(arc.duration) || num(item.duration) || num(item.page && item.page.duration),
-            title: String(item.title || arc.title || '').slice(0, LIMITS.maxTitleLength)
-          });
-        }
-      }
-  
-      if (episodes.length < LIMITS.minEpisodes) return null;
-      return { episodes: episodes, key: 'season:' + (season.id || video.bvid || location.pathname) };
-    }
-  
-    /** 多 P 视频：pages 里每一项就是一集 */
-    function readPages(video) {
-      var pages = video[FIELD.pages];
-      if (!pages || pages.length < LIMITS.minEpisodes) return null;
-  
-      var episodes = [];
-      for (var p = 0; p < pages.length; p++) {
-        var page = pages[p] || {};
-        episodes.push({
-          cid: num(page.cid),
-          duration: num(page.duration),
-          title: String(page.part || ('P' + (p + 1))).slice(0, LIMITS.maxTitleLength)
-        });
-      }
-      return { episodes: episodes, key: 'pages:' + (video.bvid || location.pathname) };
-    }
-  
-    /**
-     * 把页面状态翻译成通用模型。
-     * @returns {{episodes:Array, currentIndex:number, key:string, source:string}|null}
-     */
-    function fromState(state) {
-      try {
-        if (!state || !state[FIELD.root]) return null;
-  
-        var video = state[FIELD.root];
-        var parsed = readSeason(state, video) || readPages(video);
-        if (!parsed) return null;
-  
-        var episodes = parsed.episodes;
-        if (episodes.length > LIMITS.maxEpisodes) return null;   // 结构变了，别硬算
-  
-        // 当前集：优先用 cid 精确匹配
-        var currentCid = num(state.cid || video.cid);
-        var index = -1;
-        if (currentCid) {
-          for (var i = 0; i < episodes.length; i++) {
-            if (episodes[i].cid && episodes[i].cid === currentCid) { index = i; break; }
-          }
-        }
-  
-        // 多 P 用 ?p= 或 state.p 兜底
-        if (index < 0 && parsed.key.indexOf('pages:') === 0) {
-          var pNum = num(readQueryParam('p')) || num(state.p) || 1;
-          index = clamp(pNum - 1, 0, episodes.length - 1);
-        }
-        if (index < 0 || index >= episodes.length) return null;
-  
-        // 时长缺得太多说明这份数据不可靠（常见于预览 / 未登录），交给 DOM 兜底
-        var withDuration = 0;
-        for (var j = 0; j < episodes.length; j++) if (episodes[j].duration > 0) withDuration++;
-        if (withDuration < episodes.length * LIMITS.durationCoverage) return null;
-  
-        return { episodes: episodes, currentIndex: index, key: parsed.key, source: 'state' };
-      } catch (e) {
-        return null;
-      }
-    }
-  
-    function readQueryParam(name) {
-      try {
-        return new URLSearchParams(location.search).get(name);
-      } catch (e) {
-        return null;
-      }
-    }
-  
-    /* ================================================================== *
-     * B. 数据源二：选集列表 DOM（状态拿不到时兜底）
-     * ================================================================== */
-  
-    /** 从选集条目里抠时长：先找时长标签，找不到就在整块文本里正则捞一个 */
-    function readEpisodeDuration(el) {
-      var durationEl = el.querySelector('[class*="duration"],[class*="time"],[class*="length"]');
-      if (durationEl) {
-        var parsed = parseDuration(durationEl.textContent);
-        if (parsed) return parsed;
-      }
-      var matched = (el.textContent || '').match(/(\d{1,3}(?::\d{1,2}){1,2})/);
-      return matched ? parseDuration(matched[1]) : 0;
-    }
-  
-    /** 当前集序号：优先读标题里的「（3/25）」，其次找 active 类名，最后默认第 1 集 */
-    function readCurrentIndex(els, headerSelector) {
-      var header = document.querySelector(headerSelector);
-      var amountEl = header && header.querySelector(AMOUNT_SELECTOR);
-      var target = amountEl || header;
-      var matched = target && (target.textContent || '').match(/(\d+)\s*\/\s*(\d+)/);
-      if (matched) return num(matched[1]) - 1;
-  
-      for (var i = 0; i < els.length; i++) {
-        var node = els[i];
-        var className = typeof node.className === 'string' ? node.className : '';
-        var innerActive = node.querySelector && node.querySelector('.active, [class*="--active"], [class*="item-active"]');
-        if (/active|selected|current|playing/.test(className) || innerActive || node.getAttribute('aria-current')) {
-          return i;
-        }
-      }
-      return 0;
-    }
-  
-    /** 依次尝试已知的选集结构，命中即返回 */
-    function fromDom() {
-      try {
-        for (var g = 0; g < DOM_GROUPS.length; g++) {
-          var group = DOM_GROUPS[g];
-          var els = Array.prototype.slice.call(document.querySelectorAll(group.items))
-            .filter(function (el) { return el.children.length > 0; });
-          if (els.length < LIMITS.minEpisodes) continue;
-          if (els.length > LIMITS.maxEpisodes) continue;
-  
-          var episodes = els.map(function (el) {
-            var titleEl = el.querySelector('[class*="title"],[class*="part"],[class*="name"]');
-            var title = (titleEl ? titleEl.textContent : el.textContent || '').replace(/\s+/g, ' ').trim();
-            return { cid: 0, duration: readEpisodeDuration(el), title: title.slice(0, 60) };
-          });
-  
-          var hasDuration = false;
-          for (var k = 0; k < episodes.length; k++) {
-            if (episodes[k].duration > 0) { hasDuration = true; break; }
-          }
-          if (!hasDuration) continue;
-  
-          var index = clamp(readCurrentIndex(els, group.header), 0, episodes.length - 1);
-  
-          return { episodes: episodes, currentIndex: index, key: 'dom:' + location.pathname, source: 'dom' };
-        }
-      } catch (e) { /* 结构变了：当作没有，卡片不显示即可 */ }
-      return null;
-    }
-  
-    /* ================================================================== *
-     * C. 几何信息：选集面板矩形（避让用）与播放进度
-     * ================================================================== */
-  
-    /** 候选矩形是否像「一个真的展开着的面板」：够大、且和视口有交集 */
-    function looksVisible(rect) {
-      if (!rect) return false;
-      if (rect.width < LIMITS.minPanelWidth || rect.height < LIMITS.minPanelHeight) return false;
-      return rect.bottom > 0 && rect.top < window.innerHeight;
-    }
-  
-    /**
-     * 选集面板在视口里的矩形。
-     * 同一个选择器在页面上可能命中多个节点（隐藏的旧布局 / 移动端结构），
-     * 所以遍历全部候选、跳过不可见的、取面积最大的那个。
-     *
-     * @returns {{left:number, top:number, right:number, bottom:number}|null}
-     */
-    function panelRect() {
-      try {
-        for (var i = 0; i < PANEL_SELECTORS.length; i++) {
-          var list = document.querySelectorAll(PANEL_SELECTORS[i]);
-          var best = null;
-          var bestArea = 0;
-  
-          for (var j = 0; j < list.length; j++) {
-            var rect = list[j].getBoundingClientRect();
-            if (!looksVisible(rect)) continue;
-  
-            var area = rect.width * rect.height;
-            if (area > bestArea) {
-              bestArea = area;
-              best = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-            }
-          }
-  
-          if (best) return best;
-        }
-      } catch (e) { /* 拿不到就当没有面板，卡片不动 */ }
-      return null;
-    }
-  
-    /**
-     * 主播放器在视口里的矩形（卡片避让用）。
-     * 拿不到、或者小得不像主播放器（预览窗 / 广告位）时返回 null。
-     *
-     * @returns {{left:number, top:number, right:number, bottom:number}|null}
-     */
-    function playerRect() {
-      try {
-        var el = document.querySelector(PLAYER_SELECTOR);
-        if (!el) return null;
-  
-        var rect = el.getBoundingClientRect();
-        if (rect.width < LIMITS.minPlayerWidth || rect.height < LIMITS.minPlayerHeight) return null;
-        if (rect.bottom <= 0 || rect.top >= window.innerHeight) return null;
-  
-        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-      } catch (e) {
-        return null;
-      }
-    }
-  
-    /**
-     * 当前播放位置快照。
-     * 页面里可能有预览、弹窗、广告等其它 <video>，优先取主播放器里的那个。
-     *
-     * @returns {{currentTime:number, duration:number, rate:number}|null}
-     */
-    function readPlayback() {
-      try {
-        var scope = document.querySelector(PLAYER_SELECTOR) || document;
-        var candidates = Array.prototype.slice.call(scope.querySelectorAll('video'))
-          .filter(function (v) { return v && v.duration > 0; });
-  
-        if (!candidates.length && scope !== document) {
-          candidates = Array.prototype.slice.call(document.querySelectorAll('video'))
-            .filter(function (v) { return v && v.duration > 0; });
-        }
-        if (!candidates.length) return null;
-  
-        var video = null;
-        for (var i = 0; i < candidates.length; i++) {
-          if (!candidates[i].paused && !candidates[i].ended) { video = candidates[i]; break; }
-        }
-        if (!video) {
-          // 都没在播（暂停）就取进度最靠后的那个
-          video = candidates[0];
-          for (var k = 1; k < candidates.length; k++) {
-            if (candidates[k].currentTime > video.currentTime) video = candidates[k];
-          }
-        }
-  
-        return {
-          currentTime: num(video.currentTime),
-          duration: num(video.duration),
-          rate: num(video.playbackRate) || 1
-        };
-      } catch (e) {
-        return null;
-      }
-    }
-  
-    /* ================================================================== *
-     * D. 夜间模式
-     * ================================================================== */
-  
-    function luminanceOf(colorText) {
-      var parts = (colorText || '').match(/[\d.]+/g);
-      if (!parts || parts.length < 3) return null;
-      // 人眼对绿色最敏感，用 Rec.709 权重
-      var lum = (0.2126 * Number(parts[0]) + 0.7152 * Number(parts[1]) + 0.0722 * Number(parts[2])) / 255;
-      return isFinite(lum) ? lum : null;
-    }
-  
-    /** 先看站点自己的类名，再退化成「页面背景亮度」判断 */
-    function detectDark() {
-      try {
-        var body = document.body;
-        if (!body) return false;
-  
-        for (var i = 0; i < DARK_CLASSES.length; i++) {
-          if (body.classList.contains(DARK_CLASSES[i])) return true;
-          if (document.documentElement.classList.contains(DARK_CLASSES[i])) return true;
-        }
-  
-        var lum = luminanceOf(getComputedStyle(body).backgroundColor);
-        return lum === null ? false : lum < LIMITS.darkLuminance;
-      } catch (e) {
-        return false;
-      }
-    }
-  
-    BCP.site = {
-      parseStateText: parseStateText,
-      readState: readState,
-      fromState: fromState,
-      fromDom: fromDom,
-      panelRect: panelRect,
-      playerRect: playerRect,
-      readPlayback: readPlayback,
-      detectDark: detectDark
-    };
-  })(__BCP__);
-
-  /* ===== src/core/collect.js —— 采集编排：数据优先级 + 缓存 ===== */
-  /**
-   * 采集编排：决定「用哪份数据」，并把结果缓存住。
-   *
-   * 真正的页面结构知识全在 core/site.js（站点适配层），这里不含任何 B 站字段名或类名 ——
-   * 换站点、B 站改版，都不用动这个文件。
-   *
-   * 数据优先级：
-   *   1. 页面内联状态（信息最全，含每集精确时长）
-   *   2. 选集列表 DOM（兜底）
-   * 两条都拿不到就返回 null，上层表现为「卡片不显示」。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    var site = BCP.site;
-  
-    /**
-     * undefined = 还没读过；null = 读不到 / 解析失败；object = 已解析。
-     * 缓存是为了别每 800ms 就扫一遍页面里所有 <script>（B 站的状态对象能有好几 MB）。
-     */
-    var stateCache;
-  
-    /** 带缓存地取页面状态（同一页面只扫一次脚本） */
-    function getPageState() {
-      if (stateCache === undefined) stateCache = site.readState();
-      return stateCache;
-    }
-  
-    /** 换集 / 换页后要重新读 —— B 站是 SPA，状态会变 */
-    function invalidate() {
-      stateCache = undefined;
-    }
-  
-    /**
-     * 卡片要避开的东西，带权重（数字越大越不能压）。
-     * 选集列表必须能点，播放器不能被挡住，所以列表的权重高于播放器。
-     */
-    var OBSTACLE_WEIGHT = { panel: 4, player: 1 };
-  
-    /**
-     * @returns {Array<{left:number,top:number,right:number,bottom:number,weight:number}>}
-     */
-    function obstacles() {
-      var list = [];
-  
-      var panel = site.panelRect();
-      if (panel) {
-        list.push({
-          left: panel.left, top: panel.top, right: panel.right, bottom: panel.bottom,
-          weight: OBSTACLE_WEIGHT.panel
-        });
-      }
-  
-      var player = site.playerRect();
-      if (player) {
-        list.push({
-          left: player.left, top: player.top, right: player.right, bottom: player.bottom,
-          weight: OBSTACLE_WEIGHT.player
-        });
-      }
-  
-      return list;
-    }
-  
-    /** 状态优先，DOM 兜底。@returns 通用模型或 null */
-    function resolve() {
-      try {
-        return site.fromState(getPageState()) || site.fromDom();
-      } catch (e) {
-        // 适配层已经各自 try/catch 过，这里是最后一道保险：
-        // 任何意外都只让卡片消失，绝不冒泡到页面。
-        return null;
-      }
-    }
-  
-    BCP.collect = {
-      resolve: resolve,
-      invalidate: invalidate,
-      /** 卡片避让用的障碍物列表（选集面板 + 播放器），拿不到就是空数组 */
-      obstacles: obstacles,
-      /** 转发：选集面板矩形，拿不到返回 null */
-      panelRect: site.panelRect
-    };
-  })(__BCP__);
-
-  /* ===== src/core/progress.js —— 进度计算（累计时长口径） ===== */
-  /**
-   * 进度计算。
-   *
-   * 口径（这是本项目的核心约定，别改错）：
-   *   进度 = (当前集之前所有集的完整时长 + 当前集已播放时长) / 合集总时长
-   *
-   * 它是「我站在整个合集的哪个位置」，不是「我实际完整看过多少」。
-   * 所以直接点第 100 集，进度会一次跳到前面那些集的累计时长。
-   *
-   * 倒序合集：有些合集的列表是「最新的排在前面」，数据数组本身也是倒着排的。
-   * 这种情况下 model.reversed = true，按数组反过来的时间顺序算 ——
-   * 否则第 1 集会被当成最后一集，进度直接跳到 90% 以上。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    var num = BCP.util.num;
-    var clamp = BCP.util.clamp;
-    var site = BCP.site;
-  
-    /** 一集时长与媒体实际时长允许的误差（秒），超过就按比例换算 */
-    var DURATION_TOLERANCE = 3;
-  
-    /** 没有模型时的空结果，保证调用方不用到处判空 */
-    function emptyStats() {
-      return {
-        total: 0,
-        watched: 0,
-        remain: 0,
-        percent: 0,
-        currentDuration: 0,
-        watchedInCurrent: 0,
-        rate: 1,
-        index: 0,
-        count: 0,
-        reversed: false
-      };
-    }
-  
-    /**
-     * @param {{episodes: Array<{duration:number}>, currentIndex:number, reversed?:boolean}} model
-     * @returns 进度快照（index 是「时间顺序」上的位置，不是数组下标）
-     */
-    function compute(model) {
-      if (!model || !model.episodes || !model.episodes.length) return emptyStats();
-  
-      var episodes = model.episodes;
-      var count = episodes.length;
-      var reversed = !!model.reversed;
-  
-      // raw = 数组下标（DOM / 接口给的位置）；index = 时间顺序上的位置
-      var raw = clamp(model.currentIndex, 0, count - 1);
-      var index = reversed ? count - 1 - raw : raw;
-  
-      var total = 0;
-      var before = 0;
-      for (var i = 0; i < count; i++) {
-        var duration = num(episodes[i].duration);
-        total += duration;
-        var position = reversed ? count - 1 - i : i;
-        if (position < index) before += duration;
-      }
-  
-      // 播放位置由站点适配层给一个通用快照，这里不碰 DOM，也不认识 B 站的播放器结构
-      var media = site.readPlayback();
-      var played = media ? media.currentTime : 0;
-      var mediaDuration = media && media.duration ? media.duration : 0;
-      var currentDuration = num(episodes[raw] && episodes[raw].duration) || mediaDuration || 0;
-  
-      var watchedInCurrent = played;
-      if (currentDuration > 0) {
-        // 选集列表的时长是整数秒，媒体时长更精确，差得多时按比例换算
-        if (mediaDuration > 0 && Math.abs(mediaDuration - currentDuration) > DURATION_TOLERANCE) {
-          watchedInCurrent = currentDuration * (played / mediaDuration);
-        }
-        watchedInCurrent = clamp(watchedInCurrent, 0, currentDuration);
-      }
-  
-      var watched = Math.min(total, before + watchedInCurrent);
-  
-      return {
-        total: total,
-        watched: watched,
-        remain: Math.max(0, total - watched),
-        percent: total > 0 ? (watched / total) * 100 : 0,
-        currentDuration: currentDuration,
-        watchedInCurrent: watchedInCurrent,
-        rate: media ? media.rate : 1,
-        index: index,
-        count: count,
-        reversed: reversed
-      };
-    }
-  
-    BCP.progress = {
-      compute: compute,
-      emptyStats: emptyStats
-    };
-  })(__BCP__);
-
-  /* ===== src/core/placement.js —— 浮层落点：避开选集面板 ===== */
-  /**
-   * 浮层落点计算（纯函数，不碰 DOM）。
-   *
-   * 两条硬规则：
-   *   1. 不能压在「选集列表」上 —— 那是必须能点的入口，盖住就等于点不动；
-   *   2. 不能压在「播放器」上 —— 挡住视频本身比什么都难受。
-   *
-   * 做法：先看当前位置是否已经「干净」（和所有障碍物都不相交），干净就原地不动；
-   * 脏了才在若干候选落点里挑代价最小的一个。
-   * 代价 = 重叠面积 × 权重，权重用来表达「宁可压到播放器一点，也别压住选集列表」这种取舍。
-   *
-   * 只做几何运算，方便单测；实际读写样式在 ui/card.js。
-   */
-  (function (BCP) {
-    'use strict';
-  
-    var EDGE = 8;        // 与视口边缘、障碍物之间留的空隙（px）
-    var EPSILON = 0.5;   // 浮点误差容忍，避免「贴边 0.0001px」被判成相交
-  
-    /** {left, top, width, height} -> {left, top, right, bottom} */
-    function toEdges(left, top, width, height) {
-      return { left: left, top: top, right: left + width, bottom: top + height };
-    }
-  
-    function overlaps(a, b) {
-      return a.left < b.right - EPSILON && a.right > b.left + EPSILON &&
-        a.top < b.bottom - EPSILON && a.bottom > b.top + EPSILON;
-    }
-  
-    function clampWithin(value, min, max) {
-      return max < min ? min : Math.min(Math.max(value, min), max);
-    }
-  
-    /** 两块矩形相交的面积（不相交为 0） */
-    function intersectArea(a, b) {
-      var w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-      var h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (w <= 0 || h <= 0) return 0;
-      return w * h;
-    }
-  
-    /** 障碍物权重：选集列表比播放器更不能压（见文件头说明） */
-    function weightOf(obstacle) {
-      var w = Number(obstacle && obstacle.weight);
-      return w > 0 ? w : 1;
-    }
-  
-    function isValidObstacle(obstacle) {
-      return !!obstacle && obstacle.right > obstacle.left && obstacle.bottom > obstacle.top;
-    }
-  
-    /** 某个落点与所有障碍物的「重叠代价」，0 表示完全没压到 */
-    function costOf(rect, obstacles) {
-      var cost = 0;
-      for (var i = 0; i < obstacles.length; i++) {
-        var area = intersectArea(rect, obstacles[i]);
-        if (area > 0) cost += area * weightOf(obstacles[i]);
-      }
-      return cost;
-    }
-  
-    /**
-     * 候选落点：四个角 + 每个障碍物的上下左右外侧。
-     * 顺序即偏好顺序（代价相同时取靠前的），所以右下角永远排第一 ——
-     * 那是用户最习惯、也最不碍事的位置。
-     */
-    function buildCandidates(box, obstacles, viewport) {
-      var maxLeft = Math.max(EDGE, viewport.width - box.width - EDGE);
-      var maxTop = Math.max(EDGE, viewport.height - box.height - EDGE);
-  
-      var list = [
-        { left: maxLeft, top: maxTop },   // 右下（默认）
-        { left: EDGE, top: maxTop },      // 左下
-        { left: maxLeft, top: EDGE },     // 右上
-        { left: EDGE, top: EDGE }         // 左上
-      ];
-  
-      for (var i = 0; i < obstacles.length; i++) {
-        var o = obstacles[i];
-        list.push({ left: o.right + EDGE, top: clampWithin(o.top, EDGE, maxTop) });
-        list.push({ left: o.left - box.width - EDGE, top: clampWithin(o.top, EDGE, maxTop) });
-        list.push({ left: clampWithin(o.right - box.width, EDGE, maxLeft), top: o.top - box.height - EDGE });
-        list.push({ left: clampWithin(o.right - box.width, EDGE, maxLeft), top: o.bottom + EDGE });
-      }
-  
-      return list.map(function (item) {
-        return {
-          left: clampWithin(item.left, EDGE, maxLeft),
-          top: clampWithin(item.top, EDGE, maxTop)
-        };
-      });
-    }
-  
-    /**
-     * 算出需要移动到哪。
-     *
-     * @param {{left:number, top:number, width:number, height:number}} box  卡片当前盒子
-     * @param {Array<{left:number,top:number,right:number,bottom:number,weight?:number}>} obstacles 要避开的东西
-     * @param {{width:number, height:number}} viewport                    视口尺寸
-     * @returns {{left:number, top:number}|null} 需要移动时返回新落点；保持不动返回 null
-     */
-    function place(box, obstacles, viewport) {
-      if (!box || !viewport) return null;
-      if (!(box.width > 0) || !(box.height > 0)) return null;
-  
-      var list = (obstacles || []).filter(isValidObstacle);
-      if (!list.length) return null;
-  
-      var current = toEdges(box.left, box.top, box.width, box.height);
-      var currentCost = costOf(current, list);
-      if (currentCost === 0) return null;    // 已经干净：尊重用户当前（或默认）的位置
-  
-      var candidates = buildCandidates(box, list, viewport);
-      var best = null;
-      var bestCost = currentCost;            // 只有严格更好才动，避免每次 tick 都微调
-  
-      for (var i = 0; i < candidates.length; i++) {
-        var rect = toEdges(candidates[i].left, candidates[i].top, box.width, box.height);
-        var cost = costOf(rect, list);
-        if (cost < bestCost - 1e-6) {
-          bestCost = cost;
-          best = candidates[i];
-        }
-      }
-  
-      return best;
-    }
-  
-    BCP.placement = {
-      place: place,
-      overlaps: overlaps,
-      intersectArea: intersectArea,
-      EDGE: EDGE
-    };
-  })(__BCP__);
-
-  /* ===== src/ui/styles.js —— 卡片的 CSS / HTML 模板 ===== */
-  /**  
-   * 样式与结构模板（全部是写死的字符串，绝不拼接页面数据，避免被注入）。  
-   *  
-   * 卡片放在 Shadow DOM 里，所以这些类名不会和 B 站自己的样式打架。  
-   * 页面结构只由脚本自己插入一个宿主节点，不改 B 站已有的任何 DOM ——  
-   * 「点选集点不动」这类问题，多半就出在多改了一处别人的节点上，所以宁可不改。  
-   *  
-   * pointer-events 的两层约定（很重要，别随手改）：  
-   *   宿主容器 pointer-events:none —— 它是一块透明的固定定位区域，绝不拦截点击；  
-   *   卡片本体 pointer-events:auto —— 点卡片就是点卡片，绝不能穿透到下面的  
-   *   推荐列表 / 选集列表里去（穿透会让用户「点个进度条就跳走了」）。  
-   *  
-   * 收起形态的约定（1.7.0 起）：  
-   *   收起 = 只折叠**内容区**（.bd），**宽度与展开时完全一样**，标题栏（.hd）留着，  
-   *   所以收起后依然能拖、依然能在标题栏右侧看到百分比，也依然点得到 + / ×。  
-   *   不要再做成「一张小胶囊」——那既看不清进度，也丢掉了拖动的把手。  
-   */  
-  (function (BCP) {  
-    'use strict';  
-    
-    var CARD_CSS = `  
-  .card{--blue:#00aeec;width:252px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;  
-    border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12),0 2px 6px rgba(0,0,0,.06);color:#18191c;  
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;  
-    font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;  
-    pointer-events:auto}  
-  .card:hover{opacity:1}  
-  .hd{display:flex;align-items:center;gap:4px;padding:9px 8px 9px 10px;cursor:grab;pointer-events:auto}  
-  .hd:active{cursor:grabbing}  
-  .dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px rgba(0,174,236,.15)}  
-  .ttl{flex:1;min-width:0;padding-left:2px;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}  
-  .hdpct{flex:none;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--blue);  
-    padding:0 4px;white-space:nowrap}  
-  .mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:1;  
-    border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none;display:flex;align-items:center;justify-content:center}  
-  .mini:hover{background:#eef0f2;color:#18191c}  
-  .mini.close{font-size:16px;line-height:1}  
-  .mini.close:hover{background:#ffece8;color:#f0604b}  
-  .bd{padding:1px 12px 11px}  
-  .card.folded .bd{display:none}  
-  .pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}  
-  .pct span{font-size:30px;line-height:1.05}  
-  .pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}  
-  .sub{margin-top:1px;font-size:11px;color:#9499a0}  
-  .bar{height:6px;border-radius:3px;background:#eef0f2;overflow:hidden;margin:9px 0}  
-  .fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}  
-  .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}  
-  .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}  
-  /* predict = 「折算口径」那一组：非 1x 时的当前倍速 + 两行「按 x 预计」。  
-     它们是一套数（剩余内容 ÷ 倍速），统一标蓝，跟上面内容口径的黑色数字区分开。  
-     1x 时倍速行不带这个类，回到常规黑色 —— 那时它没有折算可言。 */  
-  .row.predict b{color:var(--blue)}  
-  .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}  
-  /* 正序 / 倒序：左侧配一个双向箭头，别让用户以为它只是个状态标签。  
-     图标用 currentColor 描边，hover / on 状态下自动跟着变蓝，不用单独写配色。 */  
-  .order{flex:none;display:inline-flex;align-items:center;gap:4px;  
-    border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;  
-    font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}  
-  .order .ico{width:13px;height:13px;flex:none;display:block}  
-  .order:hover{border-color:#00aeec;color:#00aeec}  
-  .order.on{border-color:#00aeec;color:#00aeec;background:rgba(0,174,236,.08)}  
-  .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}  
-  .card.dark .ttl,.card.dark .row b{color:#e6e8eb}  
-  .card.dark .pct span{color:#f4f5f7}  
-  .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}  
-  .card.dark .bar{background:#31353b}  
-  .card.dark .row{color:#9aa0a8}  
-  .card.dark .row.predict b{color:#5ec8f5}  
-  .card.dark .hdpct{color:#5ec8f5}  
-  .card.dark .mini{color:#8b9098}  
-  .card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}  
-  .card.dark .mini.close:hover{background:#3a2427;color:#ff8a75}  
-  .card.dark .order{border-color:#343941;color:#8b9098}  
-  .card.dark .order.on{border-color:#00aeec;color:#5ec8f5;background:rgba(0,174,236,.14)}  
-  `;  
-    
-    var CARD_HTML = `  
-  <div class="card" id="card">  
-    <div class="hd" id="hd">  
-      <span class="dot"></span>  
-      <span class="ttl" id="ttl">合集总进度</span>  
-      <span class="hdpct" id="hd-pct">0.0%</span>  
-      <button class="mini" id="fold" title="收起内容（只留标题栏）" aria-label="收起内容" aria-expanded="true">&#8722;</button>  
-      <button class="mini close" id="close" title="关闭（刷新页面后才会再出现）" aria-label="关闭">&#215;</button>  
-    </div>  
-    <div class="bd" id="bd">  
-      <div class="pct"><span id="pct">0.0</span><em>%</em></div>  
-      <div class="sub" id="sub">已看 00:00 / 共 00:00</div>  
-      <div class="bar"><div class="fill" id="fill"></div></div>  
-      <div class="row"><span>当前集数</span><b id="ep">-</b></div>  
-      <div class="row"><span>本集进度</span><b id="cur">-</b></div>  
-      <div class="row"><span>本集剩余时长</span><b id="rem-ep">-</b></div>  
-      <div class="row"><span>合集剩余时长</span><b id="rem">-</b></div>  
-      <div class="row" id="rate-row"><span>当前倍速</span><b id="rate">-</b></div>  
-      <div class="row predict" id="ep-predict-row"><span id="ep-predict-label">本集剩余按 1.5x 预计</span><b id="ep-predict">-</b></div>  
-      <div class="row predict" id="col-predict-row"><span id="col-predict-label">合集剩余按 1.5x 预计</span><b id="col-predict">-</b></div>  
-      <div class="ft">  
-        <span>按住标题可拖动</span>  
-        <button class="order" id="order" title="合集列表是倒序排列时，点这里切换"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 13.4V3.2M2.9 4.9l1.7-1.7 1.7 1.7"/><path d="M11.4 2.6v10.2M9.7 11.1l1.7 1.7 1.7-1.7"/></svg><span id="order-text">正序</span></button>  
-      </div>  
-    </div>  
-  </div>  
-  `;  
-    
-    BCP.styles = {  
-      CARD_CSS: CARD_CSS,  
-      CARD_HTML: CARD_HTML  
-    };  
-  })(__BCP__);
-
-  /* ===== src/ui/presenter.js —— 把数据转成界面文案（view-model） ===== */
-  /**  
-   * 展示层转换：把「算出来的进度快照」变成「界面上要显示的每一段文案」。  
-   *  
-   * 单独抽出来的好处：文案格式（要不要两位小数、倍速怎么标、收起时标题显示什么）  
-   * 可以脱离 DOM 做单元测试，改样式也不会动到计算逻辑。  
-   *  
-   * 明细区一共 7 行，分两组，口径别混：  
-   *   内容口径（一直在）  当前集数 / 本集进度 / 本集剩余时长 / 合集剩余时长 / 当前倍速  
-   *   折算口径（非 1x 才有）本集剩余按 1.5x 预计 / 合集剩余按 1.5x 预计  
-   * 前一组回答「还剩多少内容」，后一组回答「按现在这个倍速，我还要坐多久」。  
-   */  
-  (function (BCP) {  
-    'use strict';  
-    
-    var clamp = BCP.util.clamp;  
-    var duration = BCP.duration;  
-    
-    /** 倍速下限，避免 0 或异常值把「预计」算成无穷大 */  
-    var MIN_RATE = 0.25;  
-    
-    /**  
-     * 倍速文案：「1.5x」「1.0x」。  
-     * 整数倍速补一位小数（1 → 1.0x），这样「当前倍速」这一行能一眼看出是不是正常倍速。  
-     */  
-    function formatRate(rate) {  
-      var r = Math.round(Math.max(Number(rate) || 1, MIN_RATE) * 100) / 100;  
-      return (r % 1 === 0 ? r.toFixed(1) : String(r)) + 'x';  
-    }  
-    
-    /**  
-     * @param {object} stats      progress.compute() 的结果  
-     */  
-    function toViewModel(stats) {  
-      var rate = Math.max(Number(stats.rate) || 1, MIN_RATE);  
-      var isFullSpeed = Math.abs(rate - 1) <= 0.01;  
-      var rateText = formatRate(rate);  
-    
-      var percentText = duration.formatPercent(stats.percent);  
-      var totalText = duration.formatDuration(stats.total);  
-      var remainText = duration.formatDuration(stats.remain);  
-      var watchedText = duration.formatDuration(stats.watched);  
-    
-      // 本集还剩多少内容（秒）。currentDuration 可能因为数据缺失是 0，  
-      // 这时两个值都当 0 处理，别算出负数。  
-      var remainInCurrent = Math.max(0, (Number(stats.currentDuration) || 0) - (Number(stats.watchedInCurrent) || 0));  
-    
-      // 折算口径 = 剩余内容 ÷ 当前倍速，也就是「你实际还要坐在屏幕前多久」。  
-      // 不给「几点看完」那种时刻：时刻会随着暂停、拖动、倍速变化而立刻失效。  
-      var episodePredictText = duration.formatDuration(Math.round(remainInCurrent / rate));  
-      var collectionPredictText = duration.formatDuration(Math.round(stats.remain / rate));  
-    
-      var count = stats.count;  
-    
-      return {  
-        percent: clamp(stats.percent, 0, 100),  
-        percentText: percentText,  
-        /** 进度条宽度，直接给 style.width 用 */  
-        fillWidth: clamp(stats.percent, 0, 100).toFixed(2) + '%',  
-    
-        summaryText: '已看 ' + watchedText + ' / 共 ' + totalText,  
-        episodeText: count ? (stats.index + 1) + ' / ' + count + ' 集' : '-',  
-        currentText: duration.formatDuration(stats.watchedInCurrent) + ' / ' +  
-          duration.formatDuration(stats.currentDuration),  
-        totalText: totalText,  
-        /**  
-         * 总时长与已观看只用来拼上面的 summaryText（「已看 A / 共 B」），  
-         * 不再各自单独成行 —— 进度条上方已经显示过一次，下面重复列会显得啰嗦。  
-         */  
-        watchedText: watchedText,  
-    
-        /** 内容口径：本集还剩多少内容（不折算，倍数由下面的「当前倍速」另行给出） */  
-        episodeRemainText: duration.formatDuration(remainInCurrent),  
-        /** 内容口径：整个合集还剩多少内容 */  
-        remainText: remainText,  
-    
-        /** 当前倍速，**任何情况都显示** —— 连 1x 也写出来，用户才能确认自己是不是正常倍速 */  
-        rateText: rateText,  
-    
-        /**  
-         * 折算口径：按当前倍速实际还要多久。只有非 1x 才有增量信息  
-         * （1x 下两个数与「本集剩余时长 / 合集剩余时长」完全相同），所以整组两行一起收起。  
-         *  
-         * 标签里保留「剩余」二字：它跟上面的「本集剩余时长 / 合集剩余时长」是同一份剩余量，  
-         * 只是换算成了「按这个倍速我还要坐多久」。少了这两个字，容易被读成「整集 / 整个合集」。  
-         */  
-        episodePredictText: episodePredictText,  
-        collectionPredictText: collectionPredictText,  
-        episodePredictLabel: '本集剩余按 ' + rateText + ' 预计',  
-        collectionPredictLabel: '合集剩余按 ' + rateText + ' 预计',  
-        showPredict: !isFullSpeed,  
-    
-        /** 合集顺序按钮：显示当前口径，点一下切换 */  
-        reversed: !!stats.reversed,  
-        orderText: stats.reversed ? '倒序' : '正序'  
-      };  
-    }  
-    
-    BCP.presenter = { toViewModel: toViewModel };  
-  })(__BCP__);
-
-  /* ===== src/ui/card.js —— 右下角悬浮卡片（Shadow DOM + 拖动） ===== */
-  /**  
-   * 右下角悬浮卡片。  
-   *  
-   * 用 Shadow DOM 隔离样式（B 站自己的 CSS 不会影响它，它也不会污染页面）。  
-   * 卡片只负责「把 view-model 里的字符串贴到对应节点上」+ 拖动 / 折叠 / 关闭，不做任何计算。  
-   *  
-   * 三种状态（别混淆）：  
-   *   展开  —— 标题栏 + 内容区，完整卡片  
-   *   收起  —— **只折叠内容区**，标题栏原样留着（同宽、可拖、可看到百分比），点 + 展开  
-   *   关闭  —— 整块浮层 display:none，本次页面不再出现，刷新才会重新注入  
-   *  
-   * 默认是收起：一进页面就铺开一张 250×200 的卡片压在视频上，那是干扰，不是帮助；  
-   * 但也不能缩成一枚小胶囊 —— 那样既看不清进度，也丢了拖动的把手。  
-   */  
-  (function (BCP) {  
-    'use strict';  
-    
-    var styles = BCP.styles;  
-    var clamp = BCP.util.clamp;  
-    var placement = BCP.placement;  
-    
-    var EDGE_GAP = 4;            // 拖动时与视口边缘留的空隙  
-    var ANCHOR_RIGHT = 20;       // 默认锚点：右下角  
-    var ANCHOR_BOTTOM = 20;  
-    var DRAG_THRESHOLD = 3;      // 位移超过这个值才算「拖过」，否则当成一次点击  
-    var ICON_FOLD = '\u2212';    // −  
-    var ICON_OPEN = '+';         // +  
-    
-    /**  
-     * @param {object} options  
-     * @param {string} options.hostId             挂载点 id  
-     * @param {{load:Function, save:Function}} options.positionStore  位置持久化  
-     * @param {Function} [options.obstacles]      返回要避开的矩形数组（选集面板 / 播放器）  
-     * @param {Function} [options.onToggle]       展开 / 收起回调  
-     * @param {Function} [options.onOrder]        点「正序/倒序」按钮的回调  
-     */  
-    function createCard(options) {  
-      var hostId = options.hostId;  
-      var positionStore = options.positionStore;  
-      var obstacles = options.obstacles || function () { return []; };  
-      var onToggle = options.onToggle || function () { };  
-      var onOrder = options.onOrder || function () { };  
-    
-      var host = null;  
-      var shadow = null;  
-      var refs = {};  
-      var dragging = null;  
-      var open = false;          // 默认收起（只收内容区）  
-      var closed = false;        // 用户点了 ×：本次页面彻底不再出现  
-      var visible = true;  
-      var manual = false;        // 用户亲手拖过：位置归用户，不再自动贴右下角  
-    
-      /* ---------------- 挂载 ---------------- */  
-    
-      function mount() {  
-        if (host && host.isConnected) {  
-          layout();  
-          return;  
-        }  
-    
-        host = document.createElement('div');  
-        host.id = hostId;  
-        // 宿主只有 pointer-events:none 才对：它是一块透明的固定定位区域，  
-        // 命中测试只发生在卡片本体上。卡片本体自己带 pointer-events:auto，  
-        // 所以点卡片不会穿透到底下的推荐列表（那是之前的一个真 bug）。  
-        host.style.cssText = 'position:fixed;z-index:2147483000;pointer-events:none;' +  
-          'right:' + ANCHOR_RIGHT + 'px;bottom:' + ANCHOR_BOTTOM + 'px;';  
-    
-        var saved = positionStore.load();  
-        if (saved) {  
-          manual = true;  
-          host.style.right = 'auto';  
-          host.style.bottom = 'auto';  
-          host.style.left = saved.left + 'px';  
-          host.style.top = saved.top + 'px';  
-        }  
-    
-        shadow = host.attachShadow({ mode: 'open' });  
-        shadow.innerHTML = '<style>' + styles.CARD_CSS + '</style>' + styles.CARD_HTML;  
-        (document.body || document.documentElement).appendChild(host);  
-    
-        refs = {  
-          card: shadow.getElementById('card'),  
-          hd: shadow.getElementById('hd'),  
-          hdPct: shadow.getElementById('hd-pct'),  
-          bd: shadow.getElementById('bd'),  
-          fold: shadow.getElementById('fold'),  
-          close: shadow.getElementById('close'),  
-          pct: shadow.getElementById('pct'),  
-          sub: shadow.getElementById('sub'),  
-          fill: shadow.getElementById('fill'),  
-          ep: shadow.getElementById('ep'),  
-          cur: shadow.getElementById('cur'),  
-          remEp: shadow.getElementById('rem-ep'),  
-          rem: shadow.getElementById('rem'),  
-          rateRow: shadow.getElementById('rate-row'),  
-          rate: shadow.getElementById('rate'),  
-          epPredictRow: shadow.getElementById('ep-predict-row'),  
-          epPredictLabel: shadow.getElementById('ep-predict-label'),  
-          epPredict: shadow.getElementById('ep-predict'),  
-          colPredictRow: shadow.getElementById('col-predict-row'),  
-          colPredictLabel: shadow.getElementById('col-predict-label'),  
-          colPredict: shadow.getElementById('col-predict'),  
-          order: shadow.getElementById('order'),  
-          orderText: shadow.getElementById('order-text')  
-        };  
-    
-        // 收起 / 展开：点一下切换。按钮上不挂拖动（见 bindDrag），所以这里一定点得动。  
-        refs.fold.addEventListener('click', function (e) {  
-          e.stopPropagation();  
-          setOpen(!open);  
-        });  
-    
-        // 关闭：整块浮层消失，且这辈子（本次页面）不再回来 —— 只有刷新页面才会重新注入  
-        refs.close.addEventListener('click', function (e) {  
-          e.stopPropagation();  
-          closeCard();  
-        });  
-    
-        refs.order.addEventListener('click', function (e) {  
-          e.stopPropagation();  
-          onOrder();  
-        });  
-    
-        shieldEvents();  
-        bindDrag();  
-    
-        applyOpen();  
-        applyVisibility();  
-        layout();  
-    
-        window.addEventListener('resize', layout);  
-      }  
-    
-      /**  
-       * 卡片里的点击不往页面冒泡。  
-       *  
-       * 卡片是 fixed 浮在推荐列表 / 视频上面的一块独立元素，事件却不认「浮在上面」，  
-       * 会一路冒到 document，被 B 站挂在页面上的委托监听接住 —— 表现就是  
-       * 「我点了一下卡片，页面跳到推荐视频去了」。这里把冒泡截住就行，  
-       * 完全不需要处理 B 站自己的任何逻辑。  
-       */  
-      function shieldEvents() {  
-        var types = ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu'];  
-        if (!refs.card) return;  
-        types.forEach(function (type) {  
-          refs.card.addEventListener(type, function (e) { e.stopPropagation(); }, false);  
-        });  
-      }  
-    
-      /* ---------------- 定位 ---------------- */  
-    
-      /**  
-       * 把卡片挪到不碍事的地方。  
-       *  
-       * 两套策略，取决于位置是谁定的：  
-       *   自动（用户没拖过）—— 交给 placement 避让选集面板 / 播放器；  
-       *   手动（用户拖过）  —— 位置归用户，**只保证不跑出视口**，绝不拿避让把他踢走。  
-       *  
-       * 第二条是 1.7.1 修的一个真 bug：以前松手后还会跑一次避让，  
-       * 用户把卡片放到播放器上方，松手瞬间就被「扔」到左下角或右下角 —— 看着像瞬移。  
-       */  
-      function layout() {  
-        if (!host || !host.isConnected || dragging) return;  
-        if (closed || !visible) return;  
-    
-        var rect = host.getBoundingClientRect();  
-        if (!rect.width || !rect.height) return;    // 还没布局 / 被隐藏  
-    
-        if (manual) {  
-          clampIntoView(rect);  
-          return;  
-        }  
-    
-        var next = placement.place(  
-          { left: rect.left, top: rect.top, width: rect.width, height: rect.height },  
-          obstacles() || [],  
-          { width: window.innerWidth, height: window.innerHeight }  
-        );  
-        if (!next) return;  
-    
-        host.style.right = 'auto';  
-        host.style.bottom = 'auto';  
-        host.style.left = Math.round(next.left) + 'px';  
-        host.style.top = Math.round(next.top) + 'px';  
-      }  
-    
-      /**  
-       * 把卡片夹回视口内（手动模式下唯一允许的位置修正）。  
-       * 展开会让卡片变高，如果原来贴着底部，底部就被切了 —— 这一下往上顶是必要的。  
-       */  
-      function clampIntoView(rect) {  
-        var box = rect || host.getBoundingClientRect();  
-        if (!box.width || !box.height) return;  
-    
-        var maxLeft = Math.max(EDGE_GAP, window.innerWidth - box.width - EDGE_GAP);  
-        var maxTop = Math.max(EDGE_GAP, window.innerHeight - box.height - EDGE_GAP);  
-        var left = clamp(box.left, EDGE_GAP, maxLeft);  
-        var top = clamp(box.top, EDGE_GAP, maxTop);  
-        if (Math.abs(left - box.left) < 0.5 && Math.abs(top - box.top) < 0.5) return;  
-    
-        host.style.right = 'auto';  
-        host.style.bottom = 'auto';  
-        host.style.left = Math.round(left) + 'px';  
-        host.style.top = Math.round(top) + 'px';  
-      }  
-    
-      /* ---------------- 拖动 ---------------- */  
-    
-      function bindDrag() {  
-        var handle = refs.hd;  
-    
-        handle.addEventListener('pointerdown', function (e) {  
-          if (e.button !== 0) return;  
-    
-          // 点在按钮上：直接放弃这次拖动。  
-          // 一旦在这里 setPointerCapture，后续的 click 会被重定向到标题栏，  
-          // 按钮就「点了没反应」—— 1.6.0 的减号点不动就是这个原因。  
-          // 顺带一提，这里干脆不再用 setPointerCapture：window 上已经有 move/up 监听，  
-          // 指针移出卡片照样跟得住，还省掉一层重定向的坑。  
-          var target = e.target;  
-          if (target && target.closest && target.closest('button')) return;  
-    
-          // 这里**不动任何样式**：只记下起点。等指针真的移过阈值，才切到 left/top。  
-          // 只是点一下标题栏（没拖）的话，样式全程没被改过，位置自然一点都不会跳。  
-          var rect = host.getBoundingClientRect();  
-          dragging = {  
-            dx: e.clientX - rect.left,  
-            dy: e.clientY - rect.top,  
-            startX: e.clientX,  
-            startY: e.clientY,  
-            rect: { left: rect.left, top: rect.top },  
-            moved: false  
-          };  
-    
-          window.addEventListener('pointermove', onDragMove);  
-          window.addEventListener('pointerup', onDragEnd);  
-          window.addEventListener('pointercancel', onDragEnd);  
-        });  
-      }  
-    
-      function onDragMove(e) {  
-        if (!dragging) return;  
-    
-        if (!dragging.moved) {  
-          if (Math.abs(e.clientX - dragging.startX) <= DRAG_THRESHOLD &&  
-            Math.abs(e.clientY - dragging.startY) <= DRAG_THRESHOLD) return;  
-    
-          dragging.moved = true;  
-    
-          // 真正开始拖了，才从 right/bottom 定位切到 left/top（坐标不变，所以不会闪）  
-          host.style.right = 'auto';  
-          host.style.bottom = 'auto';  
-          host.style.left = dragging.rect.left + 'px';  
-          host.style.top = dragging.rect.top + 'px';  
-        }  
-    
-        var w = host.offsetWidth;  
-        var h = host.offsetHeight;  
-        var x = clamp(e.clientX - dragging.dx, EDGE_GAP, window.innerWidth - w - EDGE_GAP);  
-        var y = clamp(e.clientY - dragging.dy, EDGE_GAP, window.innerHeight - h - EDGE_GAP);  
-        host.style.left = x + 'px';  
-        host.style.top = y + 'px';  
-      }  
-    
-      function onDragEnd() {  
-        if (!dragging) return;  
-    
-        var moved = dragging.moved;  
-        dragging = null;  
-    
-        window.removeEventListener('pointermove', onDragMove);  
-        window.removeEventListener('pointerup', onDragEnd);  
-        window.removeEventListener('pointercancel', onDragEnd);  
-    
-        // 只是点了一下标题栏：什么都没发生，也不需要重新布局（重新布局反而可能把它挪走）  
-        if (!moved) return;  
-    
-        // 拖过 = 位置归用户。这里**绝不能**再调 layout() 的避让分支，  
-        // 否则「放到播放器上 → 松手 → 被扔到角落」的瞬移就会回来。  
-        manual = true;  
-        clampIntoView();  
-    
-        var rect = host.getBoundingClientRect();  
-        positionStore.save({ left: Math.round(rect.left), top: Math.round(rect.top) });  
-      }  
-    
-      /* ---------------- 展开 / 收起 / 关闭 ---------------- */  
-    
-      function applyOpen() {  
-        if (!refs.card) return;  
-    
-        // 收起只是把内容区藏起来：宽度不变、标题栏不动、依然能拖  
-        refs.card.classList.toggle('folded', !open);  
-        refs.bd.style.display = open ? '' : 'none';  
-        refs.hdPct.style.display = open ? 'none' : '';  
-        refs.fold.textContent = open ? ICON_FOLD : ICON_OPEN;  
-        refs.fold.title = open ? '收起内容（只留标题栏）' : '展开内容';  
-        refs.fold.setAttribute('aria-label', open ? '收起内容' : '展开内容');  
-        refs.fold.setAttribute('aria-expanded', open ? 'true' : 'false');  
-      }  
-    
-      /** @param {boolean} next true = 展开，false = 收起（只收内容区） */  
-      function setOpen(next) {  
-        var value = !!next;  
-        if (value === open) return;  
-    
-        open = value;  
-        applyOpen();  
-        layout();                  // 高度变了，重新算一次落点  
-        onToggle(open);  
-      }  
-    
-      /** 整块显隐（拿不到数据时藏起来，避免挂着一张过期的进度） */  
-      function applyVisibility() {  
-        if (!host) return;  
-        host.style.display = (visible && !closed) ? '' : 'none';  
-      }  
-    
-      function setVisible(next) {  
-        visible = !!next;  
-        applyVisibility();  
-      }  
-    
-      /**  
-       * 点 × 之后的关闭：只是本次页面内隐藏。  
-       * **不写 localStorage** —— 用户的要求是「只有刷新页面它才重新出来」，  
-       * 一旦持久化，下次打开 B 站也见不到卡片了，那才是真找不回来。  
-       */  
-      function closeCard() {  
-        if (closed) return;  
-        closed = true;  
-        applyVisibility();  
-      }  
-    
-      /** @param {object} vm presenter.toViewModel() 的结果 */  
-      function paint(vm) {  
-        if (!refs.pct) return;  
-        layout();  
-    
-        refs.pct.textContent = vm.percentText.replace('%', '');  
-        refs.fill.style.width = vm.fillWidth;  
-        refs.sub.textContent = vm.summaryText;  
-        refs.ep.textContent = vm.episodeText;  
-        refs.cur.textContent = vm.currentText;  
-        refs.remEp.textContent = vm.episodeRemainText;  
-        refs.rem.textContent = vm.remainText;  
-    
-        // 当前倍速永远显示（连 1.0x 也写出来），下面两行「按 1.5x 预计」只在非 1x 时才有意义  
-        refs.rate.textContent = vm.rateText;  
-        // 非 1x 时倍速也属于「折算口径」：它和下面两行是同一套数（剩余 ÷ 倍速）的依据，  
-        // 一起标蓝；1x 时没有折算可言，去掉这个类，回到常规黑色。  
-        refs.rateRow.classList.toggle('predict', vm.showPredict);  
-        refs.epPredictLabel.textContent = vm.episodePredictLabel;  
-        refs.epPredict.textContent = vm.episodePredictText;  
-        refs.colPredictLabel.textContent = vm.collectionPredictLabel;  
-        refs.colPredict.textContent = vm.collectionPredictText;  
-        refs.epPredictRow.style.display = vm.showPredict ? '' : 'none';  
-        refs.colPredictRow.style.display = vm.showPredict ? '' : 'none';  
-    
-        // 只改按钮里的文字，别整块覆盖 —— 左边那个双向箭头图标要留着  
-        if (refs.orderText) refs.orderText.textContent = vm.orderText;  
-        refs.order.classList.toggle('on', !!vm.reversed);  
-        refs.order.setAttribute('title', '当前按' + vm.orderText + '排列，点一下切换');  
-    
-        // 收起状态下看不到内容区，百分比就靠标题栏这一枚小字跟着走  
-        if (refs.hdPct) refs.hdPct.textContent = vm.percentText;  
-      }  
-    
-      function setDark(isDark) {  
-        if (refs.card) refs.card.classList.toggle('dark', !!isDark);  
-      }  
-    
-      function isMounted() {  
-        return !!(host && host.isConnected && refs.pct);  
-      }  
-    
-      return {  
-        mount: mount,  
-        paint: paint,  
-        layout: layout,  
-        setOpen: setOpen,  
-        setDark: setDark,  
-        setVisible: setVisible,  
-        isMounted: isMounted,  
-        isOpen: function () { return open; },  
-        isClosed: function () { return closed; }  
-      };  
-    }  
-    
-    BCP.card = { create: createCard };  
-  })(__BCP__);
-
-  /* ===== src/app.js —— 编排：状态、主循环、把模块串起来 ===== */
-  /**  
-   * 应用编排：状态、主循环、以及把各模块串起来。  
-   *  
-   * 设计上这里只做三件事：  
-   *   1. 决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试）  
-   *   2. 把 progress 的结果交给 presenter 变成文案，再交给 card 渲染  
-   *   3. 维护「合集是正序还是倒序」「夜间模式」这类跨模块的小状态  
-   */  
-  (function (BCP) {  
-    'use strict';  
-    
-    var util = BCP.util;  
-    var site = BCP.site;  
-    var collect = BCP.collect;  
-    var progress = BCP.progress;  
-    var presenter = BCP.presenter;  
-    var cardFactory = BCP.card;  
-    
-    var STORAGE_KEYS = { position: 'bcp.pos', order: 'bcp.order' };  
-    var DOM_IDS = { host: 'bcp-host' };  
-    
-    var TICK_INTERVAL = 800;        // 主循环间隔（ms）  
-    var BOOT_DELAY = 300;           // DOM 已就绪时稍等一下，让 B 站自己先渲染  
-    var RETRY_TICKS = 12;           // 前 12 个 tick 每次都重试，之后降频  
-    var RETRY_EVERY = 8;  
-    var THEME_CHECK_EVERY = 6;      // 每 6 个 tick 才重新判断夜间模式，省性能  
-    var MISS_HIDE_TICKS = 10;       // 连续这么多个 tick 拿不到数据，就把卡片藏起来  
-    var ORDER_MEMORY = 40;          // 最多记住多少个合集的正序/倒序选择  
-    
-    var model = null;  
-    var ticks = 0;  
-    var missTicks = 0;  
-    var lastHref = location.href;  
-    var darkState = null;  
-    var timer = null;  
-    
-    /* ---------------- 位置 / 顺序的持久化 ---------------- */  
-    
-    var positionStore = {  
-      load: function () {  
-        var raw = util.readStorage(STORAGE_KEYS.position);  
-        if (!raw) return null;  
-        try {  
-          var pos = JSON.parse(raw);  
-          if (typeof pos.left === 'number' && typeof pos.top === 'number') return pos;  
-        } catch (e) { /* 存坏了就当没存过 */ }  
-        return null;  
-      },  
-      save: function (pos) {  
-        util.writeStorage(STORAGE_KEYS.position, JSON.stringify(pos));  
-      }  
-    };  
-    
-    /**  
-     * 正序 / 倒序是按「合集」记的（key = season:xxx / pages:xxx）。  
-     * 用户只要在真碰到倒序合集时点一次，之后这个合集都记得住；  
-     * 别的合集不受影响，默认仍是正序。  
-     */  
-    function readOrderMap() {  
-      try {  
-        var parsed = JSON.parse(util.readStorage(STORAGE_KEYS.order) || '{}');  
-        return parsed && typeof parsed === 'object' ? parsed : {};  
-      } catch (e) {  
-        return {};  
-      }  
-    }  
-    
-    var orderMap = readOrderMap();  
-    
-    function isReversed(key) {  
-      return !!key && orderMap[key] === 1;  
-    }  
-    
-    function rememberOrder(key, reversed) {  
-      if (!key) return;  
-    
-      if (reversed) orderMap[key] = 1;  
-      else delete orderMap[key];  
-    
-      // localStorage 不是无限的：只留最近的若干个合集  
-      var keys = Object.keys(orderMap);  
-      for (var i = 0; i < keys.length - ORDER_MEMORY; i++) delete orderMap[keys[i]];  
-    
-      util.writeStorage(STORAGE_KEYS.order, JSON.stringify(orderMap));  
-    }  
-    
-    /** 正序 ⇄ 倒序：只影响「谁排在前面」，不影响任何一集的时长 */  
-    function toggleOrder() {  
-      if (!model) return;  
-      model.reversed = !model.reversed;  
-      rememberOrder(model.key, model.reversed);  
-      paint();  
-    }  
-    
-    var card = cardFactory.create({  
-      hostId: DOM_IDS.host,  
-      positionStore: positionStore,  
-      obstacles: collect.obstacles,  
-      onOrder: toggleOrder  
-    });  
-    
-    /* ---------------- 取数据 ---------------- */  
-    
-    function buildModel() {  
-      var next = collect.resolve();  
-      if (!next || next.episodes.length < 2) return;  
-    
-      var unchanged = model && model.key === next.key &&  
-        model.currentIndex === next.currentIndex &&  
-        model.episodes.length === next.episodes.length;  
-      if (unchanged) return;  
-    
-      next.reversed = isReversed(next.key);  
-      model = next;  
-      missTicks = 0;  
-    
-      card.mount();  
-      card.setVisible(true);  
-      paint();  
-    }  
-    
-    /* ---------------- 渲染 ---------------- */  
-    
-    function updateTheme() {  
-      if (darkState !== null && ticks % THEME_CHECK_EVERY !== 0) return;  
-      var isDark = site.detectDark();  
-      if (isDark === darkState) return;  
-      darkState = isDark;  
-      card.setDark(isDark);  
-    }  
-    
-    function paint() {  
-      if (!model || !card.isMounted()) return;  
-    
-      var vm = presenter.toViewModel(progress.compute(model));  
-      card.paint(vm);  
-      updateTheme();  
-    }  
-    
-    /* ---------------- 主循环 ---------------- */  
-    
-    function tick() {  
-      ticks++;  
-    
-      // B 站是 SPA：换集 / 换页不会刷新页面，只能靠 href 变化来判断  
-      if (location.href !== lastHref) {  
-        lastHref = location.href;  
-        model = null;  
-        ticks = 0;  
-        missTicks = 0;  
-        collect.invalidate();  
-        try { buildModel(); } catch (e) { /* 忽略，下个 tick 再试 */ }  
-        return;  
-      }  
-    
-      if (model) {  
-        paint();  
-      } else {  
-        missTicks++;  
-        // 长时间拿不到数据（换到非合集页 / 站点改版导致结构对不上）就把卡片藏掉，  
-        // 宁可什么都不显示，也不要挂着一张过期的进度在那儿骗人  
-        if (missTicks === MISS_HIDE_TICKS) card.setVisible(false);  
-    
-        if (ticks < RETRY_TICKS || ticks % RETRY_EVERY === 0) {  
-          // 选集列表可能是异步渲染的，模型没建起来就再试  
-          try { buildModel(); } catch (e) { /* 忽略 */ }  
-        }  
-      }  
-    }  
-    
-    function boot() {  
-      try { buildModel(); } catch (e) { /* 忽略 */ }  
-    }  
-    
-    function start() {  
-      timer = setInterval(function () {  
-        try { tick(); } catch (e) { /* 绝不打断页面 */ }  
-      }, TICK_INTERVAL);  
-    
-      if (document.readyState === 'loading') {  
-        document.addEventListener('DOMContentLoaded', boot, { once: true });  
-      } else {  
-        setTimeout(boot, BOOT_DELAY);  
-      }  
-    }  
-    
-    function stop() {  
-      if (timer) clearInterval(timer);  
-      timer = null;  
-    }  
-    
-    BCP.app = {  
-      start: start,  
-      stop: stop,  
-      buildModel: buildModel  
-    };  
-  })(__BCP__);
-  __BCP__.app.start();
-})();
+(function(){"use strict";function Pe(e,t,n){return Math.min(Math.max(e,t),n)}function Yt(e){return String(e).padStart(2,"0")}function ie(e){const t=Number(e);return Number.isFinite(t)?t:0}const Li=/(\d{1,3}(?::\d{1,2}){1,2})/;function Sr(e){if(!e)return 0;const t=String(e).match(Li);if(!t)return 0;const n=(t[1]??"").split(":").map(Number),r=n[0]??0,s=n[1]??0,i=n[2]??0;return n.length===3?r*3600+s*60+i:n.length===2?r*60+s:0}function Je(e){const t=Math.max(0,Math.round(ie(e))),n=Math.floor(t/3600),r=Math.floor(t%3600/60),s=t%60;return n>0?`${n}:${Yt(r)}:${Yt(s)}`:`${Yt(r)}:${Yt(s)}`}function Fi(e){const t=Pe(e,0,100);return`${t>0&&t<10?t.toFixed(2):t.toFixed(1)}%`}const Tr="__INITIAL_STATE__",Xe={root:"videoData",season:"ugc_season",sections:"sections",episodes:"episodes",arc:"arc",pages:"pages"},$i=".amt",Ni=[{items:".video-pod__list .video-pod__item",header:".video-pod__header"},{items:".video-pod__list > li",header:".video-pod__header"},{items:".video-section-list .video-section-list-item",header:".video-section-list"},{items:".list-box .video-item",header:".list-box"},{items:".cur-list .video-item",header:".cur-list"}],Hi=[".video-pod",".video-section-list",".list-box",".cur-list"],Er="#bilibili-player",ji=["dark"],he={minEpisodes:2,maxEpisodes:500,durationCoverage:.5,maxTitleLength:80,minPanelWidth:80,minPanelHeight:40,minPlayerWidth:240,minPlayerHeight:120,darkLuminance:.45};function Re(e){return e!==null&&typeof e=="object"&&!Array.isArray(e)?e:null}function Dn(e){return Array.isArray(e)?e:[]}function Cr(e){return typeof e=="string"?e:""}function Bi(e,t){const n=e.indexOf("{",t);if(n<0)return null;let r=0,s=!1,i=!1,o="";for(let l=n;l<e.length;l++){const c=e.charAt(l);if(s){if(i){i=!1;continue}if(c==="\\"){i=!0;continue}c===o&&(s=!1);continue}if(c==='"'||c==="'"){s=!0,o=c;continue}if(c==="{")r++;else if(c==="}"&&(r--,r===0))return e.slice(n,l+1)}return null}function Mr(e){if(!e)return null;const t=e.indexOf(Tr);if(t<0)return null;const n=e.indexOf("=",t);if(n<0)return null;const r=Bi(e,n);if(!r)return null;try{return Re(JSON.parse(r))}catch{}try{return Re(JSON.parse(r.replace(/([:,\[])\s*undefined/g,"$1null")))}catch{return null}}function ki(e,t){var i;const n=Re(e[Xe.season]),r=Dn(n==null?void 0:n[Xe.sections]);if(!n||!r.length)return null;const s=[];for(const o of r){const l=Dn((i=Re(o))==null?void 0:i[Xe.episodes]);if(l.length)for(const c of l){const a=Re(c)??{},d=Re(a[Xe.arc])??{},h=Re(a.page);s.push({cid:ie(a.cid),duration:ie(d.duration)||ie(a.duration)||ie(h==null?void 0:h.duration),title:Cr(a.title||d.title).slice(0,he.maxTitleLength)})}}return s.length<he.minEpisodes?null:{episodes:s,key:`season:${String(n.id||e.bvid||t)}`}}function Ki(e,t){const n=Dn(e[Xe.pages]);return n.length<he.minEpisodes?null:{episodes:n.map((s,i)=>{const o=Re(s)??{};return{cid:ie(o.cid),duration:ie(o.duration),title:Cr(o.part||`P${i+1}`).slice(0,he.maxTitleLength)}}),key:`pages:${String(e.bvid||t)}`}}function Vi(e){const t=e.querySelector('[class*="duration"],[class*="time"],[class*="length"]');if(t){const r=Sr(t.textContent);if(r)return r}const n=(e.textContent||"").match(/(\d{1,3}(?::\d{1,2}){1,2})/);return n?Sr(n[1]??""):0}function Ui(e,t,n){const r=e.querySelector(n),i=(r==null?void 0:r.querySelector($i))||r,o=((i==null?void 0:i.textContent)||"").match(/(\d+)\s*\/\s*(\d+)/);if(o)return ie(o[1])-1;for(let l=0;l<t.length;l++){const c=t[l];if(!c)continue;const a=c.getAttribute("class")||"",d=c.querySelector('.active, [class*="--active"], [class*="item-active"]');if(/active|selected|current|playing/.test(a)||d||c.getAttribute("aria-current"))return l}return 0}function Wi(e={}){const t=()=>e.doc||document,n=()=>e.win||window,r=()=>e.loc||location;function s(){try{const y=t().getElementsByTagName("script");for(const _ of Array.from(y)){const A=_.textContent;if(!A||A.indexOf(Tr)<0)continue;const O=Mr(A);if(O&&O[Xe.root])return O}}catch{}return null}function i(y){try{return new URLSearchParams(r().search).get(y)}catch{return null}}function o(y){try{const _=Re(y);if(!_||!_[Xe.root])return null;const A=Re(_[Xe.root]);if(!A)return null;const O=ki(A,r().pathname)||Ki(A,r().pathname);if(!O)return null;const{episodes:E}=O;if(E.length>he.maxEpisodes)return null;const D=ie(_.cid||A.cid);let H=-1;if(D&&(H=E.findIndex(C=>C.cid>0&&C.cid===D)),H<0&&O.key.indexOf("pages:")===0){const C=ie(i("p"))||ie(_.p)||1;H=Pe(C-1,0,E.length-1)}return H<0||H>=E.length||E.filter(C=>C.duration>0).length<E.length*he.durationCoverage?null:{episodes:E,currentIndex:H,key:O.key,source:"state"}}catch{return null}}function l(){try{for(const y of Ni){const _=Array.from(t().querySelectorAll(y.items)).filter(E=>E.children.length>0);if(_.length<he.minEpisodes||_.length>he.maxEpisodes)continue;const A=_.map(E=>{const D=E.querySelector('[class*="title"],[class*="part"],[class*="name"]'),H=(D?D.textContent:E.textContent||"").replace(/\s+/g," ").trim();return{cid:0,duration:Vi(E),title:H.slice(0,60)}});if(!A.some(E=>E.duration>0))continue;const O=Pe(Ui(t(),_,y.header),0,A.length-1);return{episodes:A,currentIndex:O,key:`dom:${r().pathname}`,source:"dom"}}}catch{}return null}function c(y){return y.width<he.minPanelWidth||y.height<he.minPanelHeight?!1:y.bottom>0&&y.top<n().innerHeight}function a(){try{for(const y of Hi){const _=t().querySelectorAll(y);let A=null,O=0;for(const E of Array.from(_)){const D=E.getBoundingClientRect();if(!c(D))continue;const H=D.width*D.height;H>O&&(O=H,A={left:D.left,top:D.top,right:D.right,bottom:D.bottom})}if(A)return A}}catch{}return null}function d(){try{const y=t().querySelector(Er);if(!y)return null;const _=y.getBoundingClientRect();return _.width<he.minPlayerWidth||_.height<he.minPlayerHeight||_.bottom<=0||_.top>=n().innerHeight?null:{left:_.left,top:_.top,right:_.right,bottom:_.bottom}}catch{return null}}function h(){try{const y=t().querySelector(Er)||t(),_=E=>Array.from(E.querySelectorAll("video")).filter(D=>D&&D.duration>0);let A=_(y);if(!A.length&&y!==t()&&(A=_(t())),!A.length)return null;let O=A.find(E=>!E.paused&&!E.ended);if(!O){const E=A[0];if(!E)return null;O=E;for(const D of A.slice(1))D.currentTime>O.currentTime&&(O=D)}return{currentTime:ie(O.currentTime),duration:ie(O.duration),rate:ie(O.playbackRate)||1}}catch{return null}}function v(y){const _=y.match(/[\d.]+/g);if(!_||_.length<3)return null;const A=(.2126*Number(_[0])+.7152*Number(_[1])+.0722*Number(_[2]))/255;return Number.isFinite(A)?A:null}function P(){try{const y=t().body;if(!y)return!1;for(const A of ji)if(y.classList.contains(A)||t().documentElement.classList.contains(A))return!0;const _=v(n().getComputedStyle(y).backgroundColor);return _===null?!1:_<he.darkLuminance}catch{return!1}}return{parseStateText:Mr,readState:s,fromState:o,fromDom:l,panelRect:a,playerRect:d,readPlayback:h,detectDark:P}}const Or={panel:4,player:1};function qi(e){let t;function n(){return t===void 0&&(t=e.readState()),t}function r(){t=void 0}function s(){const o=[],l=e.panelRect();l&&o.push({...l,weight:Or.panel});const c=e.playerRect();return c&&o.push({...c,weight:Or.player}),o}function i(){try{return e.fromState(n())||e.fromDom()}catch{return null}}return{resolve:i,invalidate:r,obstacles:s,panelRect:e.panelRect}}const Gi=3;function Ar(){return{total:0,watched:0,remain:0,percent:0,currentDuration:0,watchedInCurrent:0,rate:1,index:0,count:0,reversed:!1}}function Yi(e){function t(n){var A,O;if(!n||!n.episodes.length)return Ar();const{episodes:r}=n,s=r.length,i=!!n.reversed,o=Pe(n.currentIndex,0,s-1),l=i?s-1-o:o;let c=0,a=0;for(let E=0;E<s;E++){const D=ie((A=r[E])==null?void 0:A.duration);c+=D,(i?s-1-E:E)<l&&(a+=D)}const d=e.readPlayback(),h=d?d.currentTime:0,v=(d==null?void 0:d.duration)||0,P=ie((O=r[o])==null?void 0:O.duration)||v||0;let y=h;P>0&&(v>0&&Math.abs(v-P)>Gi&&(y=P*(h/v)),y=Pe(y,0,P));const _=Math.min(c,a+y);return{total:c,watched:_,remain:Math.max(0,c-_),percent:c>0?_/c*100:0,currentDuration:P,watchedInCurrent:y,rate:d?d.rate:1,index:l,count:s,reversed:i}}return{compute:t,emptyStats:Ar}}function zi(){let e=null;try{e=window.localStorage}catch{e=null}return{read(t){try{return e?e.getItem(t):null}catch{return null}},write(t,n){try{e==null||e.setItem(t,n)}catch{}},remove(t){try{e==null||e.removeItem(t)}catch{}}}}function Pr(e,t,n){const r=e.read(t);if(!r)return n;try{const s=JSON.parse(r);return s??n}catch{return n}}function Rr(e,t,n){try{e.write(t,JSON.stringify(n))}catch{}}/**
+* @vue/shared v3.5.47
+* (c) 2018-present Yuxi (Evan) You and Vue contributors
+* @license MIT
+**/function Ln(e){const t=Object.create(null);for(const n of e.split(","))t[n]=1;return n=>n in t}const U={},tt=[],Ie=()=>{},Ir=()=>!1,zt=e=>e.charCodeAt(0)===111&&e.charCodeAt(1)===110&&(e.charCodeAt(2)>122||e.charCodeAt(2)<97),Jt=e=>e.startsWith("onUpdate:"),ee=Object.assign,Fn=(e,t)=>{const n=e.indexOf(t);n>-1&&e.splice(n,1)},Ji=Object.prototype.hasOwnProperty,B=(e,t)=>Ji.call(e,t),L=Array.isArray,Ze=e=>dt(e)==="[object Map]",Xt=e=>dt(e)==="[object Set]",Dr=e=>dt(e)==="[object Date]",$=e=>typeof e=="function",J=e=>typeof e=="string",De=e=>typeof e=="symbol",K=e=>e!==null&&typeof e=="object",Lr=e=>(K(e)||$(e))&&$(e.then)&&$(e.catch),Fr=Object.prototype.toString,dt=e=>Fr.call(e),Xi=e=>dt(e).slice(8,-1),$r=e=>dt(e)==="[object Object]",$n=e=>J(e)&&e!=="NaN"&&e[0]!=="-"&&""+parseInt(e,10)===e,wt=Ln(",key,ref,ref_for,ref_key,onVnodeBeforeMount,onVnodeMounted,onVnodeBeforeUpdate,onVnodeUpdated,onVnodeBeforeUnmount,onVnodeUnmounted"),Zi=1e4,Zt=e=>{let t=Object.create(null),n=0;return r=>{const s=t[r];return s!==void 0?s:(++n>Zi&&(t=Object.create(null),n=1),t[r]=e(r))}},Qi=/-\w/g,ye=Zt(e=>e.replace(Qi,t=>t.slice(1).toUpperCase())),eo=/\B([A-Z])/g,nt=Zt(e=>e.replace(eo,"-$1").toLowerCase()),Nr=Zt(e=>e.charAt(0).toUpperCase()+e.slice(1)),Nn=Zt(e=>e?`on${Nr(e)}`:""),Le=(e,t)=>!Object.is(e,t),Hn=(e,...t)=>{for(let n=0;n<e.length;n++)e[n](...t)},Hr=(e,t,n,r=!1)=>{Object.defineProperty(e,t,{configurable:!0,enumerable:!1,writable:r,value:n})},to=e=>{const t=parseFloat(e);return isNaN(t)?e:t};let jr;const Qt=()=>jr||(jr=typeof globalThis<"u"?globalThis:typeof self<"u"?self:typeof window<"u"?window:typeof global<"u"?global:{});function en(e){if(L(e)){const t={};for(let n=0;n<e.length;n++){const r=e[n],s=J(r)?io(r):en(r);if(s)for(const i in s)t[i]=s[i]}return t}else if(J(e)||K(e))return e}const no=/;(?![^(]*\))/g,ro=/:([^]+)/,so=/"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\\[^]|\/\*[^]*?\*\//g;function io(e){const t={};return e.replace(so,n=>n.startsWith("/*")?"":n).split(no).forEach(n=>{if(n){const r=n.split(ro);r.length>1&&(t[r[0].trim()]=r[1].trim())}}),t}function ht(e){let t="";if(J(e))t=e;else if(L(e))for(let n=0;n<e.length;n++){const r=ht(e[n]);r&&(t+=r+" ")}else if(K(e))for(const n in e)e[n]&&(t+=n+" ");return t.trim()}const oo=Ln("itemscope,allowfullscreen,disablepictureinpicture,disableremoteplayback,formnovalidate,ismap,nomodule,novalidate,playsinline,readonly");function Br(e){return!!e||e===""}function lo(e,t,n){if(e.length!==t.length)return!1;let r=!0;for(let s=0;r&&s<e.length;s++)r=tn(e[s],t[s],n);return r}function kr(e,t,n){if(e.size!==t.size)return!1;const r=Array.from(t),s=new Uint8Array(r.length);for(const i of e){let o=-1;for(let l=0;l<r.length;l++)if(!s[l]&&tn(i,r[l],n)){o=l;break}if(o<0)return!1;s[o]=1}return!0}function co(e,t,n){let r=Ze(e),s=Ze(t);if(r||s||(r=Xt(e),s=Xt(t),r||s))return r&&s?kr(e,t,n):!1;const i=Object.keys(e).length,o=Object.keys(t).length;if(i!==o)return!1;for(const l in e){const c=B(e,l),a=B(t,l);if(c&&!a||!c&&a||!tn(e[l],t[l],n))return!1}return Vr(e)===Vr(t)}function Kr(e,t,n,r){n||(n=[new Map,new Map]);const[s,i]=n;if(s.has(e)||i.has(t))return s.get(e)===t&&i.get(t)===e;s.set(e,t),i.set(t,e);const o=r(e,t,n);return s.delete(e),i.delete(t),o}function tn(e,t,n){if(e===t)return!0;let r=Dr(e),s=Dr(t);return r||s?r&&s?e.getTime()===t.getTime():!1:(r=De(e),s=De(t),r||s?e===t:(r=L(e),s=L(t),r||s?r&&s?Kr(e,t,n,lo):!1:(r=K(e),s=K(t),r||s?!r||!s?!1:Kr(e,t,n,co):String(e)===String(t))))}function Vr(e){return Object.getPrototypeOf(e)===null&&e[Symbol.toPrimitive]==null&&typeof e.toString!="function"&&typeof e.valueOf!="function"?dt(e):String(e)}const Ur=e=>!!(e&&e.__v_isRef===!0),oe=e=>J(e)?e:e==null?"":L(e)||K(e)&&(e.toString===Fr||!$(e.toString))?Ur(e)?oe(e.value):JSON.stringify(e,Wr,2):String(e),Wr=(e,t)=>Ur(t)?Wr(e,t.value):Ze(t)?{[`Map(${t.size})`]:[...t.entries()].reduce((n,[r,s],i)=>(n[jn(r,i)+" =>"]=s,n),{})}:Xt(t)?{[`Set(${t.size})`]:[...t.values()].map(n=>jn(n))}:De(t)?jn(t):K(t)&&!L(t)&&!$r(t)?String(t):t,jn=(e,t="")=>{var n;return De(e)?`Symbol(${(n=e.description)!=null?n:t})`:e};/**
+* @vue/reactivity v3.5.47
+* (c) 2018-present Yuxi (Evan) You and Vue contributors
+* @license MIT
+**/let X;class qr{constructor(t=!1){this.detached=t,this._active=!0,this._on=0,this.effects=[],this.cleanups=[],this._isPaused=!1,this._warnOnRun=!0,this.__v_skip=!0,!t&&X&&(X.active?(this.parent=X,this.index=(X.scopes||(X.scopes=[])).push(this)-1):(this._active=!1,this._warnOnRun=!1))}get active(){return this._active}pause(){if(this._active){this._isPaused=!0;let t,n;if(this.scopes){const r=this.scopes.slice();for(t=0,n=r.length;t<n;t++)r[t].pause()}for(t=0,n=this.effects.length;t<n;t++)this.effects[t].pause()}}resume(){if(this._active&&this._isPaused){this._isPaused=!1;let t,n;if(this.scopes){const s=this.scopes.slice();for(t=0,n=s.length;t<n;t++)s[t].resume()}const r=this.effects.slice();for(t=0,n=r.length;t<n;t++)r[t].resume()}}run(t){if(this._active){const n=X;try{return X=this,t()}finally{X=n}}}on(){++this._on===1&&(this.prevScope=X,X=this)}off(){if(this._on>0&&--this._on===0){if(X===this)X=this.prevScope;else{let t=X;for(;t;){if(t.prevScope===this){t.prevScope=this.prevScope;break}t=t.prevScope}}this.prevScope=void 0}}stop(t){if(this._active){this._active=!1;let n,r;for(n=0,r=this.effects.length;n<r;n++)this.effects[n].stop();for(this.effects.length=0,n=0,r=this.cleanups.length;n<r;n++)this.cleanups[n]();if(this.cleanups.length=0,this.scopes){const s=this.scopes.slice();for(n=0,r=s.length;n<r;n++)s[n].stop(!0);this.scopes.length=0}if(!this.detached&&this.parent&&!t){const s=this.parent.scopes.pop();s&&s!==this&&(this.parent.scopes[this.index]=s,s.index=this.index)}this.parent=void 0}}}function Gr(){return X}function fo(e,t=!1){X&&(X.active?X.cleanups.push(e):e())}let q;const Bn=new WeakSet;class Yr{constructor(t){this.fn=t,this.deps=void 0,this.depsTail=void 0,this.flags=5,this.next=void 0,this.cleanup=void 0,this.scheduler=void 0,X&&(X.active?X.effects.push(this):this.flags&=-2)}pause(){this.flags|=64}resume(){this.flags&64&&(this.flags&=-65,Bn.has(this)&&(Bn.delete(this),this.trigger()))}notify(){this.flags&2&&!(this.flags&32)||this.flags&8||Jr(this)}run(){if(!(this.flags&1))return this.fn();this.flags|=2,ts(this),Xr(this);const t=q,n=xe;q=this,xe=!0;try{return this.fn()}finally{Zr(this),q=t,xe=n,this.flags&=-3}}stop(){if(this.flags&1){for(let t=this.deps;t;t=t.nextDep)Un(t);this.deps=this.depsTail=void 0,ts(this),this.onStop&&this.onStop(),this.flags&=-2}}trigger(){this.flags&64?Bn.add(this):this.scheduler?this.scheduler():this.runIfDirty()}runIfDirty(){Vn(this)&&this.run()}get dirty(){return Vn(this)}}let zr=0,St,Tt;function Jr(e,t=!1){if(e.flags|=8,t){e.next=Tt,Tt=e;return}e.next=St,St=e}function kn(){zr++}function Kn(){if(--zr>0)return;if(Tt){let t=Tt;for(Tt=void 0;t;){const n=t.next;t.next=void 0,t.flags&=-9,t=n}}let e;for(;St;){let t=St;for(St=void 0;t;){const n=t.next;if(t.next=void 0,t.flags&=-9,t.flags&1)try{t.trigger()}catch(r){e||(e=r)}t=n}}if(e)throw e}function Xr(e){for(let t=e.deps;t;t=t.nextDep)t.version=-1,t.prevActiveLink=t.dep.activeLink,t.dep.activeLink=t}function Zr(e){let t,n=e.depsTail,r=n;for(;r;){const s=r.prevDep;r.version===-1?(r===n&&(n=s),Un(r),uo(r)):t=r,r.dep.activeLink=r.prevActiveLink,r.prevActiveLink=void 0,r=s}e.deps=t,e.depsTail=n}function Vn(e){for(let t=e.deps;t;t=t.nextDep)if(t.dep.version!==t.version||t.dep.computed&&(Qr(t.dep.computed)||t.dep.version!==t.version))return!0;return!!e._dirty}function Qr(e){if(e.flags&4&&!(e.flags&16)||(e.flags&=-17,e.globalVersion===Et)||(e.globalVersion=Et,!e.isSSR&&e.flags&128&&(!e.deps&&!e._dirty||!Vn(e))))return;e.flags|=2;const t=e.dep,n=q,r=xe;q=e,xe=!0;try{Xr(e);const s=e.fn(e._value);(t.version===0||Le(s,e._value))&&(e.flags|=128,e._value=s,t.version++)}catch(s){throw t.version++,s}finally{q=n,xe=r,Zr(e),e.flags&=-3}}function Un(e,t=!1){const{dep:n,prevSub:r,nextSub:s}=e;if(r&&(r.nextSub=s,e.prevSub=void 0),s&&(s.prevSub=r,e.nextSub=void 0),n.subs===e&&(n.subs=r,!r&&n.computed)){n.computed.flags&=-5;for(let i=n.computed.deps;i;i=i.nextDep)Un(i,!0)}!t&&!--n.sc&&n.map&&n.map.delete(n.key)}function uo(e){const{prevDep:t,nextDep:n}=e;t&&(t.nextDep=n,e.prevDep=void 0),n&&(n.prevDep=t,e.nextDep=void 0)}let xe=!0;const es=[];function _e(){es.push(xe),xe=!1}function ve(){const e=es.pop();xe=e===void 0?!0:e}function ts(e){const{cleanup:t}=e;if(e.cleanup=void 0,t){const n=q;q=void 0;try{t()}finally{q=n}}}let Et=0;class ao{constructor(t,n){this.sub=t,this.dep=n,this.version=n.version,this.nextDep=this.prevDep=this.nextSub=this.prevSub=this.prevActiveLink=void 0}}class Wn{constructor(t){this.computed=t,this.version=0,this.activeLink=void 0,this.subs=void 0,this.map=void 0,this.key=void 0,this.sc=0,this.__v_skip=!0}track(t){if(!q||!xe||q===this.computed)return;let n=this.activeLink;if(n===void 0||n.sub!==q)n=this.activeLink=new ao(q,this),q.deps?(n.prevDep=q.depsTail,q.depsTail.nextDep=n,q.depsTail=n):q.deps=q.depsTail=n,ns(n);else if(n.version===-1&&(n.version=this.version,n.nextDep)){const r=n.nextDep;r.prevDep=n.prevDep,n.prevDep&&(n.prevDep.nextDep=r),n.prevDep=q.depsTail,n.nextDep=void 0,q.depsTail.nextDep=n,q.depsTail=n,q.deps===n&&(q.deps=r)}return n}trigger(t){this.version++,Et++,this.notify(t)}notify(t){kn();try{for(let n=this.subs;n;n=n.prevSub)n.sub.notify()&&n.sub.dep.notify()}finally{Kn()}}}function ns(e){if(e.dep.sc++,e.sub.flags&4){const t=e.dep.computed;if(t&&!e.dep.subs){t.flags|=20;for(let r=t.deps;r;r=r.nextDep)ns(r)}const n=e.dep.subs;n!==e&&(e.prevSub=n,n&&(n.nextSub=e)),e.dep.subs=e}}const qn=new WeakMap,rt=Symbol(""),Gn=Symbol(""),pt=Symbol("");function re(e,t,n){if(xe&&q){let r=qn.get(e);r||qn.set(e,r=new Map);let s=r.get(n);s||(r.set(n,s=new Wn),s.map=r,s.key=n),s.track()}}function Ke(e,t,n,r,s,i){const o=qn.get(e);if(!o){Et++;return}const l=c=>{c&&c.trigger()};if(kn(),t==="clear")o.forEach(l);else{const c=L(e),a=c&&$n(n);if(c&&n==="length"){const d=Number(r);o.forEach((h,v)=>{(v==="length"||v===pt||!De(v)&&v>=d)&&l(h)})}else switch((n!==void 0||o.has(void 0))&&l(o.get(n)),a&&l(o.get(pt)),t){case"add":c?a&&l(o.get("length")):(l(o.get(rt)),Ze(e)&&l(o.get(Gn)));break;case"delete":c||(l(o.get(rt)),Ze(e)&&l(o.get(Gn)));break;case"set":Ze(e)&&l(o.get(rt));break}}Kn()}function gt(e){const t=j(e);return t===e||(re(t,"iterate",pt),me(e))?t:Fe(e)?Qe(e)?t.map(n=>st(we(n))):t.map(st):t.map(we)}function Yn(e){return re(e=j(e),"iterate",pt),e}const ho=e=>st(we(e));function Ve(e){return Fe(e)?Qe(e)?ho:st:we}const po={__proto__:null,[Symbol.iterator](){return zn(this,Symbol.iterator,Ve(this))},concat(...e){return gt(this).concat(...e.map(t=>L(t)?gt(t):t))},entries(){const e=Ve(this);return zn(this,"entries",t=>(t[1]=e(t[1]),t))},every(e,t){return Ue(this,"every",e,t,void 0,arguments)},filter(e,t){return Ue(this,"filter",e,t,n=>n.map(Ve(this)),arguments)},find(e,t){return Ue(this,"find",e,t,n=>Ve(this)(n),arguments)},findIndex(e,t){return Ue(this,"findIndex",e,t,void 0,arguments)},findLast(e,t){return Ue(this,"findLast",e,t,n=>Ve(this)(n),arguments)},findLastIndex(e,t){return Ue(this,"findLastIndex",e,t,void 0,arguments)},forEach(e,t){return Ue(this,"forEach",e,t,void 0,arguments)},includes(...e){return Jn(this,"includes",e)},indexOf(...e){return Jn(this,"indexOf",e)},join(e){return gt(this).join(e)},lastIndexOf(...e){return Jn(this,"lastIndexOf",e)},map(e,t){return Ue(this,"map",e,t,void 0,arguments)},pop(){return Ct(this,"pop")},push(...e){return Ct(this,"push",e)},reduce(e,...t){return is(this,"reduce",e,t)},reduceRight(e,...t){return is(this,"reduceRight",e,t)},shift(){return Ct(this,"shift")},some(e,t){return Ue(this,"some",e,t,void 0,arguments)},splice(...e){return Ct(this,"splice",e)},toReversed(){return gt(this).toReversed()},toSorted(e){return gt(this).toSorted(e)},toSpliced(...e){return gt(this).toSpliced(...e)},unshift(...e){return Ct(this,"unshift",e)},values(){return zn(this,"values",Ve(this))}};function zn(e,t,n){const r=Yn(e),s=r[t],i=s.call(r);if(r!==e&&!me(e)){if(i[Symbol.toStringTag]==="Array Iterator"){const o=Object.create(Object.getPrototypeOf(i));return o.next=()=>rs(i.next(),n),s!==ss[t]&&Object.defineProperties(o,{return:{get(){const l=i.return;return typeof l=="function"?l.bind(i):l}},throw:{get(){const l=i.throw;return typeof l=="function"?l.bind(i):l}}}),o}i._next=i.next,i.next=()=>rs(i._next(),n)}return i}function rs(e,t){return e.done||(e.value=t(e.value)),e}const ss=Array.prototype;function Ue(e,t,n,r,s,i){const o=Yn(e),l=o!==e&&!me(e),c=o[t];if(c!==ss[t]){const h=c.apply(e,i);return l?we(h):h}let a=n;if(o!==e)if(l){const h=Ve(e);a=function(v,P){return n.call(this,h(v),P,e)}}else n.length>2&&(a=function(h,v){return n.call(this,h,v,e)});const d=c.call(o,a,r);return l&&s?s(d):d}function is(e,t,n,r){const s=Yn(e),i=s!==e&&!me(e);let o=n,l=!1;if(s!==e)if(i){const a=Ve(e);l=r.length===0,o=function(d,h,v){return l&&(l=!1,d=a(d)),n.call(this,d,a(h),v,e)}}else n.length>3&&(o=function(a,d,h){return n.call(this,a,d,h,e)});const c=s[t](o,...r);return l?Ve(e)(c):c}function Jn(e,t,n){const r=j(e);re(r,"iterate",pt);const s=r[t](...n);return(s===-1||s===!1)&&er(n[0])?(n[0]=j(n[0]),r[t](...n)):s}function Ct(e,t,n=[]){_e(),kn();const r=j(e)[t].apply(e,n);return Kn(),ve(),r}const go=Ln("__proto__,__v_isRef,__isVue"),os=new Set(Object.getOwnPropertyNames(Symbol).filter(e=>e!=="arguments"&&e!=="caller").map(e=>Symbol[e]).filter(De));function mo(e){De(e)||(e=String(e));const t=j(this);return re(t,"has",e),t.hasOwnProperty(e)}class ls{constructor(t=!1,n=!1){this._isReadonly=t,this._isShallow=n}get(t,n,r){if(n==="__v_skip")return t.__v_skip;const s=this._isReadonly,i=this._isShallow;if(n==="__v_isReactive")return!s;if(n==="__v_isReadonly")return s;if(n==="__v_isShallow")return i;if(n==="__v_raw")return r===(s?i?hs:ds:i?as:us).get(t)||Object.getPrototypeOf(t)===Object.getPrototypeOf(r)?t:void 0;const o=L(t);if(!s){let c;if(o&&(c=po[n]))return c;if(n==="hasOwnProperty")return mo}const l=Reflect.get(t,n,te(t)?t:r);if((De(n)?os.has(n):go(n))||(s||re(t,"get",n),i))return l;if(te(l)){const c=o&&$n(n)?l:l.value;return s&&K(c)?Qn(c):c}return K(l)?s?Qn(l):Zn(l):l}}class cs extends ls{constructor(t=!1){super(!1,t)}set(t,n,r,s){let i=t[n];const o=L(t)&&$n(n);if(!this._isShallow){const a=Fe(i);if(!me(r)&&!Fe(r)&&(i=j(i),r=j(r)),!o&&te(i)&&!te(r))return a||(i.value=r),!0}const l=o?Number(n)<t.length:B(t,n),c=Reflect.set(t,n,r,te(t)?t:s);return t===j(s)&&c&&(l?Le(r,i)&&Ke(t,"set",n,r):Ke(t,"add",n,r)),c}deleteProperty(t,n){const r=B(t,n);t[n];const s=Reflect.deleteProperty(t,n);return s&&r&&Ke(t,"delete",n,void 0),s}has(t,n){const r=Reflect.has(t,n);return(!De(n)||!os.has(n))&&re(t,"has",n),r}ownKeys(t){return re(t,"iterate",L(t)?"length":rt),Reflect.ownKeys(t)}}class fs extends ls{constructor(t=!1){super(!0,t)}set(t,n){return!0}deleteProperty(t,n){return!0}}const bo=new cs,yo=new fs,xo=new cs(!0),_o=new fs(!0),Xn=e=>e,nn=e=>Reflect.getPrototypeOf(e);function vo(e,t,n){return function(...r){const s=this.__v_raw,i=j(s),o=Ze(i),l=e==="entries"||e===Symbol.iterator&&o,c=e==="keys"&&o,a=s[e](...r),d=n?Xn:t?st:we;return!t&&re(i,"iterate",c?Gn:rt),ee(Object.create(a),{next(){const{value:h,done:v}=a.next();return v?{value:h,done:v}:{value:l?[d(h[0]),d(h[1])]:d(h),done:v}}})}}function rn(e){return function(...t){return e==="delete"?!1:e==="clear"?void 0:this}}function wo(e,t){const n={get(s){const i=this.__v_raw,o=j(i),l=j(s);e||(Le(s,l)&&re(o,"get",s),re(o,"get",l));const{has:c}=nn(o),a=t?Xn:e?st:we;if(c.call(o,s))return a(i.get(s));if(c.call(o,l))return a(i.get(l));i!==o&&i.get(s)},get size(){const s=this.__v_raw;return!e&&re(j(s),"iterate",rt),s.size},has(s){const i=this.__v_raw,o=j(i),l=j(s);return e||(Le(s,l)&&re(o,"has",s),re(o,"has",l)),s===l?i.has(s):i.has(s)||i.has(l)},forEach(s,i){const o=this,l=o.__v_raw,c=j(l),a=t?Xn:e?st:we;return!e&&re(c,"iterate",rt),l.forEach((d,h)=>s.call(i,a(d),a(h),o))}};return ee(n,e?{add:rn("add"),set:rn("set"),delete:rn("delete"),clear:rn("clear")}:{add(s){const i=j(this),o=nn(i),l=j(s),c=!t&&!me(s)&&!Fe(s)?l:s;return o.has.call(i,c)||Le(s,c)&&o.has.call(i,s)||Le(l,c)&&o.has.call(i,l)||(i.add(c),Ke(i,"add",c,c)),this},set(s,i){!t&&!me(i)&&!Fe(i)&&(i=j(i));const o=j(this),{has:l,get:c}=nn(o);let a=l.call(o,s);a||(s=j(s),a=l.call(o,s));const d=c.call(o,s);return o.set(s,i),a?Le(i,d)&&Ke(o,"set",s,i):Ke(o,"add",s,i),this},delete(s){const i=j(this),{has:o,get:l}=nn(i);let c=o.call(i,s);c||(s=j(s),c=o.call(i,s)),l&&l.call(i,s);const a=i.delete(s);return c&&Ke(i,"delete",s,void 0),a},clear(){const s=j(this),i=s.size!==0,o=s.clear();return i&&Ke(s,"clear",void 0,void 0),o}}),["keys","values","entries",Symbol.iterator].forEach(s=>{n[s]=vo(s,e,t)}),n}function sn(e,t){const n=wo(e,t);return(r,s,i)=>s==="__v_isReactive"?!e:s==="__v_isReadonly"?e:s==="__v_isShallow"?t:s==="__v_raw"?r:Reflect.get(B(n,s)&&s in r?n:r,s,i)}const So={get:sn(!1,!1)},To={get:sn(!1,!0)},Eo={get:sn(!0,!1)},Co={get:sn(!0,!0)},us=new WeakMap,as=new WeakMap,ds=new WeakMap,hs=new WeakMap;function Mo(e){switch(e){case"Object":case"Array":return 1;case"Map":case"Set":case"WeakMap":case"WeakSet":return 2;default:return 0}}function Zn(e){return Fe(e)?e:on(e,!1,bo,So,us)}function Oo(e){return on(e,!1,xo,To,as)}function Qn(e){return on(e,!0,yo,Eo,ds)}function Hf(e){return on(e,!0,_o,Co,hs)}function on(e,t,n,r,s){if(!K(e)||e.__v_raw&&!(t&&e.__v_isReactive)||e.__v_skip||!Object.isExtensible(e))return e;const i=s.get(e);if(i)return i;const o=Mo(Xi(e));if(o===0)return e;const l=new Proxy(e,o===2?r:n);return s.set(e,l),l}function Qe(e){return Fe(e)?Qe(e.__v_raw):!!(e&&e.__v_isReactive)}function Fe(e){return!!(e&&e.__v_isReadonly)}function me(e){return!!(e&&e.__v_isShallow)}function er(e){return e?!!e.__v_raw:!1}function j(e){const t=e&&e.__v_raw;return t?j(t):e}function Ao(e){return!B(e,"__v_skip")&&Object.isExtensible(e)&&Hr(e,"__v_skip",!0),e}const we=e=>K(e)?Zn(e):e,st=e=>K(e)?Qn(e):e;function te(e){return e?e.__v_isRef===!0:!1}function tr(e){return ps(e,!1)}function Po(e){return ps(e,!0)}function ps(e,t){return te(e)?e:new Ro(e,t)}class Ro{constructor(t,n){this.dep=new Wn,this.__v_isRef=!0,this.__v_isShallow=!1,this._rawValue=n?t:j(t),this._value=n?t:we(t),this.__v_isShallow=n}get value(){return this.dep.track(),this._value}set value(t){const n=this._rawValue,r=this.__v_isShallow||me(t)||Fe(t);t=r?t:j(t),Le(t,n)&&(this._rawValue=t,this._value=r?t:we(t),this.dep.trigger())}}function Io(e){return te(e)?e.value:e}const Do={get:(e,t,n)=>t==="__v_raw"?e:Io(Reflect.get(e,t,n)),set:(e,t,n,r)=>{const s=e[t];return te(s)&&!te(n)?(s.value=n,!0):Reflect.set(e,t,n,r)}};function gs(e){return Qe(e)?e:new Proxy(e,Do)}class Lo{constructor(t,n,r){this.fn=t,this.setter=n,this._value=void 0,this.dep=new Wn(this),this.__v_isRef=!0,this.deps=void 0,this.depsTail=void 0,this.flags=16,this.globalVersion=Et-1,this.next=void 0,this.effect=this,this.__v_isReadonly=!n,this.isSSR=r}notify(){if(this.flags|=16,!(this.flags&8)&&q!==this)return Jr(this,!0),!0}get value(){const t=this.dep.track();return Qr(this),t&&(t.version=this.dep.version),this._value}set value(t){this.setter&&this.setter(t)}}function Fo(e,t,n=!1){let r,s;return $(e)?r=e:(r=e.get,s=e.set),new Lo(r,s,n)}const ln={},cn=new WeakMap;let it;function $o(e,t=!1,n=it){if(n){let r=cn.get(n);r||cn.set(n,r=[]),r.push(e)}}function No(e,t,n=U){const{immediate:r,deep:s,once:i,scheduler:o,augmentJob:l,call:c,onStop:a}=n,d=C=>s?C:me(C)||s===!1||s===0?$e(C,1):$e(C);let h,v,P,y,_=!1,A=!1;if(te(e)?(v=()=>e.value,_=me(e)):Qe(e)?(v=()=>d(e),_=!0):L(e)?(A=!0,_=e.some(C=>Qe(C)||me(C)),v=()=>e.map(C=>{if(te(C))return C.value;if(Qe(C))return d(C);if($(C))return c?c(C,2):C()})):$(e)?t?v=c?()=>c(e,2):e:v=()=>{if(P){_e();try{P()}finally{ve()}}const C=it;it=h;try{return c?c(e,3,[y]):e(y)}finally{it=C}}:v=Ie,t&&s){const C=v,Y=s===!0?1/0:s;v=()=>$e(C(),A?Y+1:Y)}const O=Gr(),E=()=>{h.stop(),O&&O.active&&Fn(O.effects,h)};let D=!1;if(i&&t){const C=t;t=(...Y)=>{D=!0;try{return C(...Y)}finally{E()}}}let H=A?new Array(e.length).fill(ln):ln;const Z=C=>{if(!(D||!(h.flags&1)||!h.dirty&&!C))if(t){const Y=h.run();if(C||s||_||(A?Y.some((ae,Me)=>Le(ae,H[Me])):Le(Y,H))){const ae=it;_e();try{P&&P(),it=h;const Me=[Y,H===ln?void 0:A&&H[0]===ln?[]:H,y];H=Y,c?c(t,3,Me):t(...Me)}finally{it=ae,ve()}}}else h.run()};return l&&l(Z),h=new Yr(v),h.scheduler=o?()=>o(Z,!1):Z,y=C=>$o(C,!1,h),P=h.onStop=()=>{const C=cn.get(h);if(C){if(c)c(C,4);else for(const Y of C)Y();cn.delete(h)}},a&&(h.onStop=()=>{P(),a()}),t?r?Z(!0):H=h.run():o?o(Z.bind(null,!0),!0):h.run(),E.pause=h.pause.bind(h),E.resume=h.resume.bind(h),E.stop=E,E}function $e(e,t=1/0,n){if(t<=0||!K(e)||e.__v_skip||(n=n||new Map,(n.get(e)||0)>=t))return e;if(n.set(e,t),t--,te(e))$e(e.value,t,n);else if(L(e))if(Qe(e)&&!Fe(e)&&!me(e)){const r=j(e);re(r,"iterate",pt);for(let s=0;s<r.length;s++){const i=r[s];$e(te(i)?i:we(i),t,n)}}else for(let r=0;r<e.length;r++)$e(e[r],t,n);else if(Xt(e)||Ze(e))e.forEach(r=>{$e(r,t,n)});else if($r(e)){for(const s in e)$e(e[s],t,n);const r=j(e);for(const s of Object.getOwnPropertySymbols(r))Object.prototype.propertyIsEnumerable.call(r,s)&&$e(e[s],t,n)}return e}/**
+* @vue/runtime-core v3.5.47
+* (c) 2018-present Yuxi (Evan) You and Vue contributors
+* @license MIT
+**/const Mt=[];let nr=!1;function jf(e,...t){if(nr)return;nr=!0,_e();const n=Mt.length?Mt[Mt.length-1].component:null,r=n&&n.appContext.config.warnHandler,s=Ho();if(r)mt(r,n,11,[e+t.map(i=>{var o,l;return(l=(o=i.toString)==null?void 0:o.call(i))!=null?l:JSON.stringify(i)}).join(""),n&&n.proxy,s.map(({vnode:i})=>`at <${ai(n,i.type)}>`).join(`
+`),s]);else{const i=[`[Vue warn]: ${e}`,...t];s.length&&i.push(`
+`,...jo(s)),console.warn(...i)}ve(),nr=!1}function Ho(){let e=Mt[Mt.length-1];if(!e)return[];const t=[];for(;e;){const n=t[0];n&&n.vnode===e?n.recurseCount++:t.push({vnode:e,recurseCount:0});const r=e.component&&e.component.parent;e=r&&r.vnode}return t}function jo(e){const t=[];return e.forEach((n,r)=>{t.push(...r===0?[]:[`
+`],...Bo(n))}),t}function Bo({vnode:e,recurseCount:t}){const n=t>0?`... (${t} recursive calls)`:"",r=e.component?e.component.parent==null:!1,s=` at <${ai(e.component,e.type,r)}`,i=">"+n;return e.props?[s,...ko(e.props),i]:[s+i]}function ko(e){const t=[],n=Object.keys(e);return n.slice(0,3).forEach(r=>{t.push(...ms(r,e[r]))}),n.length>3&&t.push(" ..."),t}function ms(e,t,n){return J(t)?(t=JSON.stringify(t),n?t:[`${e}=${t}`]):typeof t=="number"||typeof t=="boolean"||t==null?n?t:[`${e}=${t}`]:te(t)?(t=ms(e,j(t.value),!0),n?t:[`${e}=Ref<`,t,">"]):$(t)?[`${e}=fn${t.name?`<${t.name}>`:""}`]:(t=j(t),n?t:[`${e}=`,t])}function mt(e,t,n,r){try{return r?e(...r):e()}catch(s){fn(s,t,n)}}function Se(e,t,n,r){if($(e)){const s=mt(e,t,n,r);return s&&Lr(s)&&s.catch(i=>{fn(i,t,n,void 0,!0)}),s}if(L(e)){const s=[];for(let i=0;i<e.length;i++)s.push(Se(e[i],t,n,r));return s}}function fn(e,t,n,r=!0,s=!1){const i=t?t.vnode:null,{errorHandler:o,throwUnhandledErrorInProduction:l}=t&&t.appContext.config||U;if(t){let c=t.parent;const a=t.proxy,d=`https://vuejs.org/error-reference/#runtime-${n}`;for(;c;){const h=c.ec;if(h&&!c.isUnmounted&&(!s||c.scope.active)){for(let v=0;v<h.length;v++)if(h[v](e,a,d)===!1)return}c=c.parent}if(o){_e(),mt(o,null,10,[e,a,d]),ve();return}}Ko(e,n,i,r,l)}function Ko(e,t,n,r=!0,s=!1){if(s)throw e;console.error(e)}const le=[];let Te=-1;const Ne=[];let et=null,bt=0;const bs=Promise.resolve();let un=null;function ys(e){const t=un||bs;return e?t.then(this?e.bind(this):e):t}function Vo(e){let t=Te+1,n=le.length;for(;t<n;){const r=t+n>>>1,s=le[r],i=Ot(s);i<e||i===e&&s.flags&2?t=r+1:n=r}return t}function rr(e){if(!(e.flags&1)){const t=Ot(e),n=le[le.length-1];!n||!(e.flags&2)&&t>=Ot(n)?le.push(e):le.splice(Vo(t),0,e),e.flags|=1,xs()}}function xs(){un||(un=bs.then(ws))}function Uo(e){if(!L(e))et&&e.id===-1?et.splice(bt+1,0,e):e.flags&1||(Ne.push(e),e.flags|=1);else for(let t=0;t<e.length;t++)Ne.push(e[t]);xs()}function _s(e,t,n,r=Te+1){for(;r<le.length;r++){const s=le[r];if(s&&s.flags&2){if(e&&s.id!==e.uid||t!==void 0&&!(s.id>=t))continue;le.splice(r,1),r=e?r-1:Te,s.flags&4&&(s.flags&=-2),s(),s.flags&4||(s.flags&=-2)}}}function vs(e,t,n=0){if(Ne.length){let r=Ne,s=0;if(t){r=[];for(let o=0;o<Ne.length;o++){const l=Ne[o];(l.i!==void 0?!l.i||l.i.uid<n:t.has(l))?Ne[s++]=l:r.push(l)}}const i=[...new Set(r)].sort((o,l)=>Ot(o)-Ot(l));if(Ne.length=s,et){for(let o=0;o<i.length;o++)et.push(i[o]);return}for(et=i,bt=0;bt<et.length;bt++){const o=et[bt];o.flags&4&&(o.flags&=-2),o.flags&8||o(),o.flags&=-2}et=null,bt=0}}let sr=!1;function Wo(e,t){if(sr){e();return}const n=t===void 0?void 0:new Set(Ne);e(),sr=!0;try{_s(void 0,t),vs(void 0,n,t)}finally{sr=!1}}const Ot=e=>e.id==null?e.flags&2?-1:1/0:e.id;function ws(e){try{for(Te=0;Te<le.length;Te++){const t=le[Te];t&&!(t.flags&8)&&(t.flags&4&&(t.flags&=-2),mt(t,t.i,t.i?15:14),t.flags&4||(t.flags&=-2))}}finally{for(;Te<le.length;Te++){const t=le[Te];t&&(t.flags&=-2)}Te=-1,le.length=0,vs(),un=null,(le.length||Ne.length)&&ws()}}let be=null,Ss=null;function an(e){const t=be;return be=e,Ss=e&&e.type.__scopeId||null,t}function qo(e,t=be,n){if(!t||e._n)return e;const r=(...s)=>{r._d&&xn(-1);const i=an(t),o=ct.length;let l;try{l=e(...s)}finally{for(let c=ct.length;c>o;c--)ri();an(i),r._d&&xn(1)}return l};return r._n=!0,r._c=!0,r._d=!0,r}function dn(e,t){if(be===null)return e;const n=Sn(be),r=e.dirs||(e.dirs=[]);for(let s=0;s<t.length;s++){let[i,o,l,c=U]=t[s];i&&($(i)&&(i={mounted:i,updated:i}),i.deep&&$e(o),r.push({dir:i,instance:n,value:o,oldValue:void 0,arg:l,modifiers:c}))}return e}function ot(e,t,n,r){let s=e;if(r==="beforeMount")e._mount=e;else if(r==="beforeUpdate"){const l=t&&t._mount;l&&(l._latest=e,e._mount=l)}else if(r==="mounted"){const l=e._latest;e._mount=e._latest=void 0,l&&(s=l,l._mount=void 0)}const i=s.dirs,o=t&&t.dirs;for(let l=0;l<i.length;l++){let c=i[l];o?c.oldValue=o[l].value:r==="mounted"&&c.oldValue!==void 0&&(c=ee({},c,{oldValue:void 0}));let a=c.dir[r];a&&(_e(),Se(a,n,8,[e.el,c,s,t]),ve())}}function Go(e,t){if(ue){let n=ue.provides;const r=ue.parent&&ue.parent.provides;r===n&&(n=ue.provides=Object.create(r)),n[e]=t}}function hn(e,t,n=!1){const r=Jl();if(r||yt){let s=yt?yt._context.provides:r?r.parent==null||r.ce?r.vnode.appContext&&r.vnode.appContext.provides:r.parent.provides:void 0;if(s&&e in s)return s[e];if(arguments.length>1)return n&&$(t)?t.call(r&&r.proxy):t}}const Yo=Symbol.for("v-scx"),zo=()=>hn(Yo);function At(e,t,n){return Ts(e,t,n)}function Ts(e,t,n=U){const{immediate:r,deep:s,flush:i,once:o}=n,l=ee({},n),c=t&&r||!t&&i!=="post";let a;if(Kt){if(i==="sync"){const y=zo();a=y.__watcherHandles||(y.__watcherHandles=[])}else if(!c){const y=()=>{};return y.stop=Ie,y.resume=Ie,y.pause=Ie,y}}let d=ue,h;if(d&&Gr()!==d.scope)if(d.scope.active){const y=d.scope.run(()=>new qr);y.run(()=>fo(()=>Promise.resolve().then(()=>{d=null,h&&(h.i=null)}))),l.onStop=()=>y.stop()}else d=null;l.call=(y,_,A)=>Se(y,d,_,A);let v=!1;i==="post"?l.scheduler=y=>{y.i=d,fe(y,d&&d.suspense)}:i!=="sync"&&(v=!0,l.scheduler=(y,_)=>{_?y():rr(y)}),l.augmentJob=y=>{h=y,t&&(y.flags|=4),v&&(y.flags|=2,d&&(y.id=d.uid,y.i=d))};const P=No(e,t,l);return Kt&&(a?a.push(P):c&&P()),P}function Jo(e,t,n){const r=this.proxy,s=J(e)?e.includes(".")?Es(r,e):()=>r[e]:e.bind(r,r);let i;$(t)?i=t:(i=t.handler,n=t);const o=kt(this),l=Ts(s,i.bind(r),n);return o(),l}function Es(e,t){const n=t.split(".");return()=>{let r=e;for(let s=0;s<n.length&&r;s++)r=r[n[s]];return r}}const Xo=Symbol("_vte"),pn=e=>e.__isTeleport,ir=Symbol("_leaveCb");function Zo(e){let t=e[0];if(e.length>1){for(const n of e)if(n.type!==qe){t=n;break}}return t}function Cs(e){if(!lr(e))return pn(e.type)&&e.children?Zo(e.children):e;if(e.component)return e.component.subTree;const{shapeFlag:t,children:n}=e;if(n){if(t&16)return n[0];if(t&32&&$(n.default))return n.default()}}function Pt(e,t){if(e.shapeFlag&6&&e.component){e.transition=t;const n=e.component.subTree;Pt(pn(n.type)&&Cs(n)||n,t)}else if(e.shapeFlag&128){const n=e.suspense;if(n){const r=n.isHydrating?n.pendingBranch:n.activeBranch;r&&Pt(r,t.clone(r))}else e.ssContent.transition=t.clone(e.ssContent),e.ssFallback.transition=t.clone(e.ssFallback)}else if(e.transition=t,e.type===Ee&&L(e.children)){const n=ks(e.children,!1);n&&Pt(n,t)}}function or(e){if(e.component)return or(e.component.subTree);if(e.type===Ee){const t=L(e.children)&&ks(e.children,!1);return t?or(t):void 0}if(e.type!==qe)return e}function Ms(e,t){return $(e)?ee({name:e.name},t,{setup:e}):e}function Os(e){e.ids=[e.ids[0]+e.ids[2]+++"-",0,0]}function As(e,t){let n;return!!((n=Object.getOwnPropertyDescriptor(e,t))&&!n.configurable)}const gn=new WeakMap;function Rt(e,t,n,r,s=!1){if(L(e)){e.forEach((_,A)=>Rt(_,t&&(L(t)?t[A]:t),n,r,s));return}if(It(r)&&!s){r.shapeFlag&512&&r.type.__asyncResolved&&r.component.subTree.component&&Rt(e,t,n,r.component.subTree);return}const i=r.shapeFlag&4?Sn(r.component):r.el,o=s?null:i,{i:l,r:c}=e,a=t&&t.r,d=l.refs===U?l.refs={}:l.refs,h=l.setupState,v=j(h),P=h===U?Ir:_=>As(d,_)?!1:B(v,_),y=(_,A)=>!(A&&As(d,A));if(a!=null&&a!==c){if(Ps(t),J(a))d[a]=null,P(a)&&(h[a]=null);else if(te(a)){const _=t;y(a,_.k)&&(a.value=null),_.k&&(d[_.k]=null)}}if($(c))mt(c,l,12,[o,d]);else{const _=J(c),A=te(c);if(_||A){const O=()=>{if(e.f){const E=_?P(c)?h[c]:d[c]:y()||!e.k?c.value:d[e.k];if(s)L(E)&&Fn(E,i);else if(L(E))E.includes(i)||E.push(i);else if(_)d[c]=[i],P(c)&&(h[c]=d[c]);else{const D=[i];y(c,e.k)&&(c.value=D),e.k&&(d[e.k]=D)}}else _?(d[c]=o,P(c)&&(h[c]=o)):A&&(y(c,e.k)&&(c.value=o),e.k&&(d[e.k]=o))};if(o){const E=()=>{O(),gn.delete(e)};E.id=-1,gn.set(e,E),fe(E,n)}else Ps(e),O()}}}function Ps(e){const t=gn.get(e);t&&(t.flags|=8,gn.delete(e))}Qt().requestIdleCallback,Qt().cancelIdleCallback;const It=e=>!!e.type.__asyncLoader,lr=e=>e.type.__isKeepAlive;function Qo(e,t){Rs(e,"a",t)}function el(e,t){Rs(e,"da",t)}function Rs(e,t,n=ue){const r=e.__wdc||(e.__wdc=()=>{let s=n;for(;s;){if(s.isDeactivated)return;s=s.parent}return e()});if(Dt(t,r,n),n){let s=n.parent;for(;s&&s.parent;)lr(s.parent.vnode)&&tl(r,t,n,s),s=s.parent}}function tl(e,t,n,r){const s=Dt(t,e,r,!0),i=Dt("um",()=>Fn(r[t],s),n);i.flags=16}function Dt(e,t,n=ue,r=!1){if(n){const s=n[e]||(n[e]=[]),i=t.__weh||(t.__weh=(...o)=>{_e();const l=kt(n),c=Se(t,n,e,o);return l(),ve(),c});return r?s.unshift(i):s.push(i),i}}const We=e=>(t,n=ue)=>{(!Kt||e==="sp")&&Dt(e,(...r)=>t(...r),n)},nl=We("bm"),rl=We("m"),sl=We("bu"),il=We("u"),ol=We("bum"),ll=We("um"),cl=We("sp"),fl=We("rtg"),ul=We("rtc");function al(e,t=ue){Dt("ec",e,t)}const dl=Symbol.for("v-ndc"),cr=e=>e?li(e)?Sn(e):cr(e.parent):null,Lt=ee(Object.create(null),{$:e=>e,$el:e=>e.vnode.el,$data:e=>e.data,$props:e=>e.props,$attrs:e=>e.attrs,$slots:e=>e.slots,$refs:e=>e.refs,$parent:e=>cr(e.parent),$root:e=>cr(e.root),$host:e=>e.ce,$emit:e=>e.emit,$options:e=>Fs(e),$forceUpdate:e=>e.f||(e.f=()=>{rr(e.update)}),$nextTick:e=>e.n||(e.n=ys.bind(e.proxy)),$watch:e=>Jo.bind(e)}),fr=(e,t)=>e!==U&&!e.__isScriptSetup&&B(e,t),hl={get({_:e},t){if(t==="__v_skip")return!0;const{ctx:n,setupState:r,data:s,props:i,accessCache:o,type:l,appContext:c}=e;if(t[0]!=="$"){const v=o[t];if(v!==void 0)switch(v){case 1:return r[t];case 2:return s[t];case 4:return n[t];case 3:return i[t]}else{if(fr(r,t))return o[t]=1,r[t];if(s!==U&&B(s,t))return o[t]=2,s[t];if(B(i,t))return o[t]=3,i[t];if(n!==U&&B(n,t))return o[t]=4,n[t];ur&&(o[t]=0)}}const a=Lt[t];let d,h;if(a)return t==="$attrs"&&re(e.attrs,"get",""),a(e);if((d=l.__cssModules)&&(d=d[t]))return d;if(n!==U&&B(n,t))return o[t]=4,n[t];if(h=c.config.globalProperties,B(h,t))return h[t]},set({_:e},t,n){const{data:r,setupState:s,ctx:i}=e;return fr(s,t)?(s[t]=n,!0):r!==U&&B(r,t)?(r[t]=n,!0):B(e.props,t)||t[0]==="$"&&t.slice(1)in e?!1:(i[t]=n,!0)},has({_:{data:e,setupState:t,accessCache:n,ctx:r,appContext:s,props:i,type:o}},l){let c;return!!(n[l]||e!==U&&l[0]!=="$"&&B(e,l)||fr(t,l)||B(i,l)||B(r,l)||B(Lt,l)||B(s.config.globalProperties,l)||(c=o.__cssModules)&&c[l])},defineProperty(e,t,n){return n.get!=null?e._.accessCache[t]=0:B(n,"value")&&this.set(e,t,n.value,null),Reflect.defineProperty(e,t,n)}};function Is(e){return L(e)?e.reduce((t,n)=>(t[n]=null,t),{}):e}let ur=!0;function pl(e){const t=Fs(e),n=e.proxy,r=e.ctx;ur=!1,t.beforeCreate&&Ds(t.beforeCreate,e,"bc");const{data:s,computed:i,methods:o,watch:l,provide:c,inject:a,created:d,beforeMount:h,mounted:v,beforeUpdate:P,updated:y,activated:_,deactivated:A,beforeDestroy:O,beforeUnmount:E,destroyed:D,unmounted:H,render:Z,renderTracked:C,renderTriggered:Y,errorCaptured:ae,serverPrefetch:Me,expose:ft,inheritAttrs:Wt,components:An,directives:Pn,filters:wr}=t;if(a&&gl(a,r,null),o)for(const z in o){const G=o[z];$(G)&&(r[z]=G.bind(n))}if(s){const z=s.call(n,n);K(z)&&(e.data=Zn(z))}if(ur=!0,i)for(const z in i){const G=i[z],ut=$(G)?G.bind(n,n):$(G.get)?G.get.bind(n,n):Ie,Rn=!$(G)&&$(G.set)?G.set.bind(n):Ie,at=ic({get:ut,set:Rn});Object.defineProperty(r,z,{enumerable:!0,configurable:!0,get:()=>at.value,set:Oe=>at.value=Oe})}if(l)for(const z in l)Ls(l[z],r,n,z);if(c){const z=$(c)?c.call(n):c;Reflect.ownKeys(z).forEach(G=>{Go(G,z[G])})}d&&Ds(d,e,"c");function de(z,G){L(G)?G.forEach(ut=>z(ut.bind(n))):G&&z(G.bind(n))}if(de(nl,h),de(rl,v),de(sl,P),de(il,y),de(Qo,_),de(el,A),de(al,ae),de(ul,C),de(fl,Y),de(ol,E),de(ll,H),de(cl,Me),L(ft))if(ft.length){const z=e.exposed||(e.exposed={});ft.forEach(G=>{Object.defineProperty(z,G,{get:()=>n[G],set:ut=>n[G]=ut,enumerable:!0})})}else e.exposed||(e.exposed={});Z&&e.render===Ie&&(e.render=Z),Wt!=null&&(e.inheritAttrs=Wt),An&&(e.components=An),Pn&&(e.directives=Pn),Me&&Os(e)}function gl(e,t,n=Ie){L(e)&&(e=ar(e));for(const r in e){const s=e[r];let i;K(s)?"default"in s?i=hn(s.from||r,s.default,!0):i=hn(s.from||r):i=hn(s),te(i)?Object.defineProperty(t,r,{enumerable:!0,configurable:!0,get:()=>i.value,set:o=>i.value=o}):t[r]=i}}function Ds(e,t,n){Se(L(e)?e.map(r=>r.bind(t.proxy)):e.bind(t.proxy),t,n)}function Ls(e,t,n,r){let s=r.includes(".")?Es(n,r):()=>n[r];if(J(e)){const i=t[e];$(i)&&At(s,i)}else if($(e))At(s,e.bind(n));else if(K(e))if(L(e))e.forEach(i=>Ls(i,t,n,r));else{const i=$(e.handler)?e.handler.bind(n):t[e.handler];$(i)&&At(s,i,e)}}function Fs(e){const t=e.type,{mixins:n,extends:r}=t,{mixins:s,optionsCache:i,config:{optionMergeStrategies:o}}=e.appContext,l=i.get(t);let c;return l?c=l:!s.length&&!n&&!r?c=t:(c={},s.length&&s.forEach(a=>mn(c,a,o,!0)),mn(c,t,o)),K(t)&&i.set(t,c),c}function mn(e,t,n,r=!1){const{mixins:s,extends:i}=t;i&&mn(e,i,n,!0),s&&s.forEach(o=>mn(e,o,n,!0));for(const o in t)if(!(r&&o==="expose")){const l=ml[o]||n&&n[o];e[o]=l?l(e[o],t[o]):t[o]}return e}const ml={data:$s,props:Ns,emits:Ns,methods:Ft,computed:Ft,beforeCreate:ce,created:ce,beforeMount:ce,mounted:ce,beforeUpdate:ce,updated:ce,beforeDestroy:ce,beforeUnmount:ce,destroyed:ce,unmounted:ce,activated:ce,deactivated:ce,errorCaptured:ce,serverPrefetch:ce,components:Ft,directives:Ft,watch:yl,provide:$s,inject:bl};function $s(e,t){return t?e?function(){return ee($(e)?e.call(this,this):e,$(t)?t.call(this,this):t)}:t:e}function bl(e,t){return Ft(ar(e),ar(t))}function ar(e){if(L(e)){const t={};for(let n=0;n<e.length;n++)t[e[n]]=e[n];return t}return e}function ce(e,t){return e?[...new Set([].concat(e,t))]:t}function Ft(e,t){return e?ee(Object.create(null),e,t):t}function Ns(e,t){return e?L(e)&&L(t)?[...new Set([...e,...t])]:ee(Object.create(null),Is(e),Is(t??{})):t}function yl(e,t){if(!e)return t;if(!t)return e;const n=ee(Object.create(null),e);for(const r in t)n[r]=ce(e[r],t[r]);return n}function Hs(){return{app:null,config:{isNativeTag:Ir,performance:!1,globalProperties:{},optionMergeStrategies:{},errorHandler:void 0,warnHandler:void 0,compilerOptions:{}},mixins:[],components:{},directives:{},provides:Object.create(null),optionsCache:new WeakMap,propsCache:new WeakMap,emitsCache:new WeakMap}}let xl=0;function _l(e,t){return function(r,s=null){$(r)||(r=ee({},r)),s!=null&&!K(s)&&(s=null);const i=Hs(),o=new WeakSet,l=[];let c=!1;const a=i.app={_uid:xl++,_component:r,_props:s,_container:null,_context:i,_instance:null,version:lc,get config(){return i.config},set config(d){},use(d,...h){return o.has(d)||(d&&$(d.install)?(o.add(d),d.install(a,...h)):$(d)&&(o.add(d),d(a,...h))),a},mixin(d){return i.mixins.includes(d)||i.mixins.push(d),a},component(d,h){return h?(i.components[d]=h,a):i.components[d]},directive(d,h){return h?(i.directives[d]=h,a):i.directives[d]},mount(d,h,v){if(!c){const P=a._ceVNode||Ce(r,s);return P.appContext=i,v===!0?v="svg":v===!1&&(v=void 0),e(P,d,v),c=!0,a._container=d,d.__vue_app__=a,Sn(P.component)}},onUnmount(d){l.push(d)},unmount(){c&&(Se(l,a._instance,16),e(null,a._container),delete a._container.__vue_app__)},provide(d,h){return i.provides[d]=h,a},runWithContext(d){const h=yt;yt=a;try{return d()}finally{yt=h}}};return a}}let yt=null;const vl=(e,t)=>t==="modelValue"||t==="model-value"?e.modelModifiers:e[`${t}Modifiers`]||e[`${ye(t)}Modifiers`]||e[`${nt(t)}Modifiers`];function wl(e,t,...n){if(e.isUnmounted)return;const r=e.vnode.props||U;let s=n;const i=t.startsWith("update:"),o=i&&vl(r,t.slice(7));o&&(o.trim&&(s=n.map(d=>J(d)?d.trim():d)),o.number&&(s=s.map(to)));let l,c=r[l=Nn(t)]||r[l=Nn(ye(t))];!c&&i&&(c=r[l=Nn(nt(t))]),c&&Se(c,e,6,s);const a=r[l+"Once"];if(a){if(!e.emitted)e.emitted={};else if(e.emitted[l])return;e.emitted[l]=!0,Se(a,e,6,s)}}const Sl=new WeakMap;function js(e,t,n=!1){const r=n?Sl:t.emitsCache,s=r.get(e);if(s!==void 0)return s;const i=e.emits;let o={},l=!1;if(!$(e)){const c=a=>{const d=js(a,t,!0);d&&(l=!0,ee(o,d))};!n&&t.mixins.length&&t.mixins.forEach(c),e.extends&&c(e.extends),e.mixins&&e.mixins.forEach(c)}return!i&&!l?(K(e)&&r.set(e,null),null):(L(i)?i.forEach(c=>o[c]=null):ee(o,i),K(e)&&r.set(e,o),o)}function bn(e,t){return!e||!zt(t)?!1:(t=t.slice(2),t=t==="Once"?t:t.replace(/Once$/,""),B(e,t[0].toLowerCase()+t.slice(1))||B(e,nt(t))||B(e,t))}function Bf(){}function Bs(e){const{type:t,vnode:n,proxy:r,withProxy:s,propsOptions:[i],slots:o,attrs:l,emit:c,render:a,renderCache:d,props:h,data:v,setupState:P,ctx:y,inheritAttrs:_}=e,A=an(e);let O,E;try{if(n.shapeFlag&4){const H=s||r,Z=H;O=He(a.call(Z,H,d,h,P,v,y)),E=l}else{const H=t;O=He(H.length>1?H(h,{attrs:l,slots:o,emit:c}):H(h,null)),E=t.props?l:Tl(l)}}catch(H){ct.length=0,fn(H,e,1),O=Ce(qe)}let D=O;if(E&&_!==!1){const H=Object.keys(E),{shapeFlag:Z}=D;H.length&&Z&7&&(i&&H.some(Jt)&&(E=El(E,i)),D=xt(D,E,!1,!0))}if(n.dirs&&(D=xt(D,null,!1,!0),D.dirs=D.dirs?D.dirs.concat(n.dirs):n.dirs),n.transition){const H=pn(D.type)&&Cs(D)||D;Pt(H,n.transition)}return O=D,an(A),O}function ks(e,t=!0){let n;for(let r=0;r<e.length;r++){const s=e[r];if(Ht(s)){if(s.type!==qe||s.children==="v-if"){if(n)return;n=s}}else return}return n}const Tl=e=>{let t;for(const n in e)(n==="class"||n==="style"||zt(n))&&((t||(t={}))[n]=e[n]);return t},El=(e,t)=>{const n={};for(const r in e)(!Jt(r)||!(r.slice(9)in t))&&(n[r]=e[r]);return n};function Cl(e,t,n){const{props:r,children:s,component:i}=e,{props:o,children:l,patchFlag:c}=t,a=i.emitsOptions;if(t.dirs||t.transition)return!0;if(n&&c>=0){if(c&1024)return!0;if(c&16)return r?Ks(r,o,a):!!o;if(c&8){const d=t.dynamicProps;for(let h=0;h<d.length;h++){const v=d[h];if(Vs(o,r,v)&&!bn(a,v))return!0}}}else return(s||l)&&(!l||!l.$stable)?!0:r===o?!1:r?o?Ks(r,o,a):!0:!!o;return!1}function Ks(e,t,n){const r=Object.keys(t);if(r.length!==Object.keys(e).length)return!0;for(let s=0;s<r.length;s++){const i=r[s];if(!B(e,i)||Vs(t,e,i)&&!bn(n,i))return!0}return!1}function Vs(e,t,n){const r=e[n],s=t[n];return n==="style"&&K(r)&&K(s)?!tn(r,s):r!==s}function Ml({vnode:e,parent:t,suspense:n},r){for(;t;){const s=t.subTree;if(s.suspense&&s.suspense.activeBranch===e&&(s.suspense.vnode.el=s.el=r,e=s),s===e)(e=t.vnode).el=r,t=t.parent;else break}n&&n.activeBranch===e&&(n.vnode.el=r)}const Us={},Ws=()=>Object.create(Us),qs=e=>Object.getPrototypeOf(e)===Us;function Ol(e,t,n,r=!1){const s={},i=Ws();e.propsDefaults=Object.create(null),Gs(e,t,s,i);for(const o in e.propsOptions[0])o in s||(s[o]=void 0);n?e.props=r?s:Oo(s):e.type.props?e.props=s:e.props=i,e.attrs=i}function Al(e,t,n,r){const{props:s,attrs:i,vnode:{patchFlag:o}}=e,l=j(s),[c]=e.propsOptions;let a=!1;if((r||o>0)&&!(o&16)){if(o&8){const d=e.vnode.dynamicProps;for(let h=0;h<d.length;h++){let v=d[h];if(bn(e.emitsOptions,v))continue;const P=t[v];if(c)if(B(i,v))P!==i[v]&&(i[v]=P,a=!0);else{const y=ye(v);s[y]=dr(c,l,y,P,e,!1)}else P!==i[v]&&(i[v]=P,a=!0)}}}else{Gs(e,t,s,i)&&(a=!0);let d;for(const h in l)(!t||!B(t,h)&&((d=nt(h))===h||!B(t,d)))&&(c?n&&(n[h]!==void 0||n[d]!==void 0)&&(s[h]=dr(c,l,h,void 0,e,!0)):delete s[h]);if(i!==l)for(const h in i)(!t||!B(t,h))&&(delete i[h],a=!0)}a&&Ke(e.attrs,"set","")}function Gs(e,t,n,r){const[s,i]=e.propsOptions;let o=!1,l;if(t)for(let c in t){if(wt(c))continue;const a=t[c];let d;s&&B(s,d=ye(c))?!i||!i.includes(d)?n[d]=a:(l||(l={}))[d]=a:bn(e.emitsOptions,c)||(!(c in r)||a!==r[c])&&(r[c]=a,o=!0)}if(i){const c=j(n),a=l||U;for(let d=0;d<i.length;d++){const h=i[d];n[h]=dr(s,c,h,a[h],e,!B(a,h))}}return o}function dr(e,t,n,r,s,i){const o=e[n];if(o!=null){const l=B(o,"default");if(l&&r===void 0){const c=o.default;if(o.type!==Function&&!o.skipFactory&&$(c)){const{propsDefaults:a}=s;if(n in a)r=a[n];else{const d=kt(s);r=a[n]=c.call(null,t),d()}}else r=c;s.ce&&s.ce._setProp(n,r)}o[0]&&(i&&!l?r=!1:o[1]&&(r===""||r===nt(n))&&(r=!0))}return r}const Pl=new WeakMap;function Ys(e,t,n=!1){const r=n?Pl:t.propsCache,s=r.get(e);if(s)return s;const i=e.props,o={},l=[];let c=!1;if(!$(e)){const d=h=>{c=!0;const[v,P]=Ys(h,t,!0);ee(o,v),P&&l.push(...P)};!n&&t.mixins.length&&t.mixins.forEach(d),e.extends&&d(e.extends),e.mixins&&e.mixins.forEach(d)}if(!i&&!c)return K(e)&&r.set(e,tt),tt;if(L(i))for(let d=0;d<i.length;d++){const h=ye(i[d]);zs(h)&&(o[h]=U)}else if(i)for(const d in i){const h=ye(d);if(zs(h)){const v=i[d],P=o[h]=L(v)||$(v)?{type:v}:ee({},v),y=P.type;let _=!1,A=!0;if(L(y))for(let O=0;O<y.length;++O){const E=y[O],D=$(E)&&E.name;if(D==="Boolean"){_=!0;break}else D==="String"&&(A=!1)}else _=$(y)&&y.name==="Boolean";P[0]=_,P[1]=A,(_||B(P,"default"))&&l.push(h)}}const a=[o,l];return K(e)&&r.set(e,a),a}function zs(e){return e[0]!=="$"&&!wt(e)}const hr=e=>e==="_"||e==="_ctx"||e==="$stable",pr=e=>L(e)?e.map(He):[He(e)],Rl=(e,t,n)=>{if(t._n)return t;const r=qo((...s)=>pr(t(...s)),n);return r._c=!1,r},Js=(e,t,n)=>{const r=e._ctx;for(const s in e){if(hr(s))continue;const i=e[s];if($(i))t[s]=Rl(s,i,r);else if(i!=null){const o=pr(i);t[s]=()=>o}}},Xs=(e,t)=>{const n=pr(t);e.slots.default=()=>n},Zs=(e,t,n)=>{for(const r in t)(n||!hr(r))&&(e[r]=t[r])},Il=(e,t,n)=>{const r=e.slots=Ws();if(e.vnode.shapeFlag&32){const s=t._;s?(Zs(r,t,n),n&&Hr(r,"_",s,!0)):Js(t,r)}else t&&Xs(e,t)},Dl=(e,t,n)=>{const{vnode:r,slots:s}=e;let i=!0,o=U;if(r.shapeFlag&32){const l=t._;l?n&&l===1?i=!1:Zs(s,t,n):(i=!t.$stable,Js(t,s)),o=t}else t&&(Xs(e,t),o={default:1});if(i)for(const l in s)!hr(l)&&o[l]==null&&delete s[l]},fe=jl;function Ll(e){return Fl(e)}function Fl(e,t){const n=Qt();n.__VUE__=!0;const{insert:r,remove:s,patchProp:i,createElement:o,createText:l,createComment:c,setText:a,setElementText:d,parentNode:h,nextSibling:v,setScopeId:P=Ie,insertStaticContent:y}=e,_=(f,u,p,x=null,g=null,b=null,T=void 0,S=null,w=!!u.dynamicChildren)=>{if(f===u)return;f&&!jt(f,u)&&(x=In(f),Oe(f,g,b,!0),f=null),u.patchFlag===-2&&(w=!1,u.dynamicChildren=null),u.dynamicChildren&&f&&f.dynamicChildren&&f.dynamicChildren.hasOnce&&(u.dynamicChildren===tt&&(u.dynamicChildren=[]),u.dynamicChildren.hasOnce=!0);const{type:m,ref:R,shapeFlag:M}=u;switch(m){case yn:A(f,u,p,x);break;case qe:O(f,u,p,x);break;case mr:f==null&&E(u,p,x,T);break;case Ee:An(f,u,p,x,g,b,T,S,w);break;default:M&1?Z(f,u,p,x,g,b,T,S,w):M&6?Pn(f,u,p,x,g,b,T,S,w):(M&64||M&128)&&m.process(f,u,p,x,g,b,T,S,w,Gt)}R!=null&&g?Rt(R,f&&f.ref,b,u||f,!u):R==null&&f&&f.ref!=null&&Rt(f.ref,null,b,f,!0)},A=(f,u,p,x)=>{if(f==null)r(u.el=l(u.children),p,x);else{const g=u.el=f.el;u.children!==f.children&&a(g,u.children)}},O=(f,u,p,x)=>{f==null?r(u.el=c(u.children||""),p,x):u.el=f.el},E=(f,u,p,x)=>{[f.el,f.anchor]=y(f.children,u,p,x,f.el,f.anchor)},D=({el:f,anchor:u},p,x)=>{let g;for(;f&&f!==u;)g=v(f),r(f,p,x),f=g;r(u,p,x)},H=({el:f,anchor:u})=>{let p;for(;f&&f!==u;)p=v(f),s(f),f=p;s(u)},Z=(f,u,p,x,g,b,T,S,w)=>{if(u.type==="svg"?T="svg":u.type==="math"&&(T="mathml"),f==null)C(u,p,x,g,b,T,S,w);else{const m=f.el&&f.el._isVueCE?f.el:null;try{m&&m._beginPatch(),Me(f,u,g,b,T,S,w)}finally{m&&m._endPatch()}}},C=(f,u,p,x,g,b,T,S)=>{let w,m;const{props:R,shapeFlag:M,transition:I,dirs:F}=f;if(w=f.el=o(f.type,b,R&&R.is,R),M&8?d(w,f.children):M&16&&ae(f.children,w,null,x,g,gr(f,b),T,S),F&&ot(f,null,x,"created"),Y(w,f,f.scopeId,T,x),R){for(const W in R)W!=="value"&&!wt(W)&&i(w,W,null,R[W],b,x);"value"in R&&i(w,"value",null,R.value,b),(m=R.onVnodeBeforeMount)&&je(m,x,f)}F&&ot(f,null,x,"beforeMount");const k=$l(g,I);k?I.beforeEnter(w):I&&!I.persisted&&(w[Hl]=!0),r(w,u,p),((m=R&&R.onVnodeMounted)||k||F)&&fe(()=>{try{m&&je(m,x,f),k&&I.enter(w),F&&ot(f,null,x,"mounted")}finally{}},g)},Y=(f,u,p,x,g)=>{if(p&&P(f,p),x)for(let b=0;b<x.length;b++)P(f,x[b]);if(g){let b=g.subTree;if(u===b||ni(b.type)&&(b.ssContent===u||b.ssFallback===u)){const T=g.vnode;Y(f,T,T.scopeId,T.slotScopeIds,g.parent)}}},ae=(f,u,p,x,g,b,T,S,w=0)=>{for(let m=w;m<f.length;m++){const R=f[m]=S?Ge(f[m]):He(f[m]);_(null,R,u,p,x,g,b,T,S)}},Me=(f,u,p,x,g,b,T)=>{const S=u.el=f.el;let{patchFlag:w,dynamicChildren:m,dirs:R}=u;w|=f.patchFlag&16;const M=f.props||U,I=u.props||U;let F;if(p&&lt(p,!1),(F=I.onVnodeBeforeUpdate)&&je(F,p,u,f),R&&ot(u,f,p,"beforeUpdate"),p&&lt(p,!0),m&&(!f.dynamicChildren||f.dynamicChildren.length!==m.length)&&(w=0,T=!1,m=null),(M.innerHTML&&I.innerHTML==null||M.textContent&&I.textContent==null)&&d(S,""),m?ft(f.dynamicChildren,m,S,p,x,gr(u,g),b):T||G(f,u,S,null,p,x,gr(u,g),b,!1),w>0){if(w&16)Wt(S,M,I,p,g);else if(w&2&&M.class!==I.class&&i(S,"class",null,I.class,g),w&4&&i(S,"style",M.style,I.style,g),w&8){const k=u.dynamicProps;for(let W=0;W<k.length;W++){const V=k[W],Q=M[V],se=I[V];(se!==Q||V==="value")&&i(S,V,Q,se,g,p)}}w&1&&f.children!==u.children&&d(S,u.children)}else!T&&m==null&&Wt(S,M,I,p,g);((F=I.onVnodeUpdated)||R)&&fe(()=>{F&&je(F,p,u,f),R&&ot(u,f,p,"updated")},x)},ft=(f,u,p,x,g,b,T)=>{for(let S=0;S<u.length;S++){const w=f[S],m=u[S],R=w.el||$t(w),M=R&&(w.type===Ee||!jt(w,m)||w.shapeFlag&198)?h(R):p;_(w,m,M,null,x,g,b,T,!0)}},Wt=(f,u,p,x,g)=>{if(u!==p){if(u!==U)for(const b in u)!wt(b)&&!(b in p)&&i(f,b,u[b],null,g,x);for(const b in p){if(wt(b))continue;const T=p[b],S=u[b];T!==S&&b!=="value"&&i(f,b,S,T,g,x)}"value"in p&&i(f,"value",u.value,p.value,g)}},An=(f,u,p,x,g,b,T,S,w)=>{const m=u.el=f?f.el:l(""),R=u.anchor=f?f.anchor:l("");let{patchFlag:M,dynamicChildren:I,slotScopeIds:F}=u;F&&(S=S?S.concat(F):F),f==null?(r(m,p,x),r(R,p,x),ae(u.children||[],p,R,g,b,T,S,w)):M>0&&M&64&&I&&f.dynamicChildren&&f.dynamicChildren.length===I.length?(ft(f.dynamicChildren,I,p,g,b,T,S),(u.key!=null||g&&u===g.subTree)&&Qs(f,u,!0)):G(f,u,p,R,g,b,T,S,w)},Pn=(f,u,p,x,g,b,T,S,w)=>{u.slotScopeIds=S,f==null?u.shapeFlag&512?g.ctx.activate(u,p,x,T,w):wr(u,p,x,g,b,T,w):Mi(f,u,w)},wr=(f,u,p,x,g,b,T)=>{const S=f.component=zl(f,x,g);if(lr(f)&&(S.ctx.renderer=Gt),Xl(S,!1,T),S.asyncDep){if(g&&g.registerDep(S,de,T,b),!f.el){const w=S.subTree=Ce(qe);O(null,w,u,p),f.placeholder=w.el}}else de(S,f,u,p,g,b,T)},Mi=(f,u,p)=>{const x=u.component=f.component;if(Cl(f,u,p))if(x.asyncDep&&!x.asyncResolved){u.el=f.el,u.placeholder=f.placeholder,z(x,u,p);return}else x.next=u,x.update();else u.el=f.el,u.placeholder=f.placeholder,x.vnode=u},de=(f,u,p,x,g,b,T)=>{const S=()=>{if(f.isMounted){let{next:M,bu:I,u:F,parent:k,vnode:W}=f;{const Be=ei(f);if(Be){M&&(M.el=W.el,z(f,M,T)),Be.asyncDep.then(()=>{const ze=()=>{f.job.flags&8||(g&&g.pendingBranch?fe(ze,g):m())};ze.flags=48,fe(ze,g)});return}}let V=M,Q;lt(f,!1),M?(M.el=W.el,z(f,M,T)):M=W,I&&Hn(I),(Q=M.props&&M.props.onVnodeBeforeUpdate)&&je(Q,k,M,W),lt(f,!0);const se=Bs(f),Ae=f.subTree;f.subTree=se,_(Ae,se,h(Ae.el||$t(Ae)),In(Ae),f,g,b),M.el=se.el,V===null&&Ml(f,se.el),F&&fe(F,g),(Q=M.props&&M.props.onVnodeUpdated)&&fe(()=>je(Q,k,M,W),g)}else{let M;const{el:I,props:F}=u,{bm:k,m:W,parent:V,root:Q,type:se}=f,Ae=It(u);lt(f,!1),k&&Hn(k),!Ae&&(M=F&&F.onVnodeBeforeMount)&&je(M,V,u),lt(f,!0);{Q.ce&&Q.ce._hasShadowRoot()&&Q.ce._injectChildStyle(se,f.parent?f.parent.type:void 0);const Be=f.subTree=Bs(f);_(null,Be,p,x,f,g,b),u.el=Be.el}if(W&&fe(W,g),!Ae&&(M=F&&F.onVnodeMounted)){const Be=u;fe(()=>je(M,V,Be),g)}(u.shapeFlag&256||V&&It(V.vnode)&&V.vnode.shapeFlag&256)&&f.a&&fe(f.a,g),f.isMounted=!0,u=p=x=null}};f.scope.on();const w=f.effect=new Yr(S);f.scope.off();const m=f.update=w.run.bind(w),R=f.job=w.runIfDirty.bind(w);R.i=f,R.id=f.uid,w.scheduler=()=>rr(R),lt(f,!0),m()},z=(f,u,p)=>{u.component=f;const x=f.vnode.props;f.vnode=u,f.next=null,Al(f,u.props,x,p),Dl(f,u.children,p),_e(),_s(f),ve()},G=(f,u,p,x,g,b,T,S,w=!1)=>{const m=f&&f.children,R=f?f.shapeFlag:0,M=u.children,{patchFlag:I,shapeFlag:F}=u;if(I>0){if(I&128){Rn(m,M,p,x,g,b,T,S,w);return}else if(I&256){ut(m,M,p,x,g,b,T,S,w);return}}F&8?(R&16&&qt(m,g,b),M!==m&&d(p,M)):R&16?F&16?Rn(m,M,p,x,g,b,T,S,w):qt(m,g,b,!0):(R&8&&d(p,""),F&16&&ae(M,p,x,g,b,T,S,w))},ut=(f,u,p,x,g,b,T,S,w)=>{f=f||tt,u=u||tt;const m=f.length,R=u.length,M=Math.min(m,R);let I;for(I=0;I<M;I++){const F=u[I]=w?Ge(u[I]):He(u[I]);_(f[I],F,p,null,g,b,T,S,w)}m>R?qt(f,g,b,!0,!1,M):ae(u,p,x,g,b,T,S,w,M)},Rn=(f,u,p,x,g,b,T,S,w)=>{let m=0;const R=u.length;let M=f.length-1,I=R-1;for(;m<=M&&m<=I;){const F=f[m],k=u[m]=w?Ge(u[m]):He(u[m]);if(jt(F,k))_(F,k,p,null,g,b,T,S,w);else break;m++}for(;m<=M&&m<=I;){const F=f[M],k=u[I]=w?Ge(u[I]):He(u[I]);if(jt(F,k))_(F,k,p,null,g,b,T,S,w);else break;M--,I--}if(m>M){if(m<=I){const F=I+1,k=F<R?u[F].el:x;for(;m<=I;)_(null,u[m]=w?Ge(u[m]):He(u[m]),p,k,g,b,T,S,w),m++}}else if(m>I)for(;m<=M;)Oe(f[m],g,b,!0),m++;else{const F=m,k=m,W=new Map;for(m=k;m<=I;m++){const ge=u[m]=w?Ge(u[m]):He(u[m]);ge.key!=null&&W.set(ge.key,m)}let V,Q=0;const se=I-k+1;let Ae=!1,Be=0;const ze=new Array(se);for(m=0;m<se;m++)ze[m]=0;for(m=F;m<=M;m++){const ge=f[m];if(Q>=se){Oe(ge,g,b,!0);continue}let ke;if(ge.key!=null)ke=W.get(ge.key);else for(V=k;V<=I;V++)if(ze[V-k]===0&&jt(ge,u[V])){ke=V;break}ke===void 0?Oe(ge,g,b,!0):(ze[ke-k]=m+1,ke>=Be?Be=ke:Ae=!0,_(ge,u[ke],p,null,g,b,T,S,w),Q++)}const Ri=Ae?Nl(ze):tt;for(V=Ri.length-1,m=se-1;m>=0;m--){const ge=k+m,ke=u[ge],Ii=u[ge+1],Di=ge+1<R?Ii.el||$t(Ii):x;ze[m]===0?_(null,ke,p,Di,g,b,T,S,w):Ae&&(V<0||m!==Ri[V]?at(ke,p,Di,2):V--)}}},at=(f,u,p,x,g=null)=>{const{el:b,type:T,transition:S,children:w,shapeFlag:m}=f;if(m&6){at(f.component.subTree,u,p,x);return}if(m&128){f.suspense.move(u,p,x);return}if(m&64){T.move(f,u,p,Gt);return}if(T===Ee){r(b,u,p);for(let M=0;M<w.length;M++)at(w[M],u,p,x);r(f.anchor,u,p);return}if(T===mr){D(f,u,p);return}if(x!==2&&m&1&&S)if(x===0)S.persisted&&!b[ir]?r(b,u,p):(S.beforeEnter(b),r(b,u,p),fe(()=>S.enter(b),g));else{const{leave:M,delayLeave:I,afterLeave:F}=S,k=()=>{f.ctx.isUnmounted?s(b):r(b,u,p)},W=()=>{const V=b._isLeaving||!!b[ir];b._isLeaving&&b[ir](!0),S.persisted&&!V?k():M(b,()=>{k(),F&&F()})};I?I(b,k,W):W()}else r(b,u,p)},Oe=(f,u,p,x=!1,g=!1)=>{const{type:b,props:T,ref:S,children:w,dynamicChildren:m,shapeFlag:R,patchFlag:M,dirs:I,cacheIndex:F,memo:k}=f;if((M===-2||m&&m.hasOnce)&&(g=!1),S!=null&&(_e(),Rt(S,null,p,f,!0),ve()),F!=null&&(!f.ctx||f.ctx===u)&&(u.renderCache[F]=void 0),R&256&&u.ctx.deactivate(f))return;const W=R&1&&I,V=!It(f);let Q;if(V&&(Q=T&&T.onVnodeBeforeUnmount)&&je(Q,u,f),R&6)$f(f.component,p,x);else{if(R&128){f.suspense.unmount(p,x);return}W&&ot(f,null,u,"beforeUnmount"),R&64?f.type.remove(f,u,p,Gt,x):m&&!m.hasOnce&&(b!==Ee||M>0&&M&64)?qt(m,u,p,!1,!0):(b===Ee&&M&384||!g&&R&16)&&qt(w,u,p),x&&Oi(f)}const se=k!=null&&F==null;(V&&(Q=T&&T.onVnodeUnmounted)||W||se)&&fe(()=>{Q&&je(Q,u,f),W&&ot(f,null,u,"unmounted"),se&&(f.el=null)},p)},Oi=f=>{const{type:u,el:p,anchor:x,transition:g}=f,b=u===Ee;if(b&&!g){Ai(p,x);return}if(u===mr){H(f),g&&!g.persisted&&g.afterLeave&&g.afterLeave();return}const T=b?or(f):f,S=()=>{b?h(p)&&Ai(p,x):s(p),g&&!g.persisted&&g.afterLeave&&g.afterLeave()};if(T&&T.shapeFlag&1&&g&&!g.persisted){const{leave:w,delayLeave:m}=g,R=T.el,M=()=>w(R,S);m?m(R,S,M):M()}else S()},Ai=(f,u)=>{let p;for(;f!==u;)p=v(f),s(f),f=p;s(u)},$f=(f,u,p)=>{const{bum:x,scope:g,job:b,subTree:T,um:S,m:w,a:m}=f;ti(w),ti(m),x&&Hn(x),g.stop(),b?(b.flags|=8,Oe(T,f,u,p)):T&&(T.transition=f.vnode.transition,Oe(T,f,u,p)),S&&fe(S,u);const R=()=>{f.isUnmounted=!0};R.flags=16,fe(R,u)},qt=(f,u,p,x=!1,g=!1,b=0)=>{for(let T=b;T<f.length;T++)Oe(f[T],u,p,x,g)},In=f=>{if(f.shapeFlag&6)return In(f.component.subTree);if(f.shapeFlag&128)return f.suspense.next();const u=v(f.anchor||f.el),p=u&&u[Xo];return p?v(p):u},Pi=(f,u,p)=>{const x=f&&u._vnode?void 0:f&&f.component?f.component.uid:Yl();Wo(()=>{f==null?u._vnode&&Oe(u._vnode,null,null,!0):_(u._vnode||null,f,u,null,null,null,p),u._vnode=f},x)},Gt={p:_,um:Oe,m:at,r:Oi,mt:wr,mc:ae,pc:G,pbc:ft,n:In,o:e};return{render:Pi,hydrate:void 0,createApp:_l(Pi)}}function gr({type:e,props:t},n){return n==="svg"&&e==="foreignObject"||n==="mathml"&&e==="annotation-xml"&&t&&t.encoding&&t.encoding.includes("html")?void 0:n}function lt({effect:e,job:t},n){n?(e.flags|=32,t.flags|=4):(e.flags&=-33,t.flags&=-5)}function $l(e,t){return(!e||e&&!e.pendingBranch)&&t&&!t.persisted}function Qs(e,t,n=!1){const r=e.children,s=t.children;if(L(r)&&L(s))for(let i=0;i<r.length;i++){const o=r[i];let l=s[i];l.shapeFlag&1&&!l.dynamicChildren&&((l.patchFlag<=0||l.patchFlag===32)&&(l=s[i]=Ge(s[i]),l.el=o.el),!n&&l.patchFlag!==-2&&Qs(o,l)),l.type===yn&&(l.patchFlag===-1&&(l=s[i]=Ge(l)),l.el=o.el),l.type===qe&&!l.el&&(l.el=o.el)}}function Nl(e){const t=e.slice(),n=[0];let r,s,i,o,l;const c=e.length;for(r=0;r<c;r++){const a=e[r];if(a!==0){if(s=n[n.length-1],e[s]<a){t[r]=s,n.push(r);continue}for(i=0,o=n.length-1;i<o;)l=i+o>>1,e[n[l]]<a?i=l+1:o=l;a<e[n[i]]&&(i>0&&(t[r]=n[i-1]),n[i]=r)}}for(i=n.length,o=n[i-1];i-- >0;)n[i]=o,o=t[o];return n}function ei(e){const t=e.subTree.component;if(t)return t.asyncDep&&!t.asyncResolved?t:ei(t)}function ti(e){if(e)for(let t=0;t<e.length;t++)e[t].flags|=8}function $t(e){if(e.placeholder)return e.placeholder;const t=e.component;if(t)return $t(t.subTree);const n=e.suspense;return n&&n.activeBranch?$t(n.activeBranch):null}const ni=e=>e.__isSuspense,Hl=Symbol("_deferredEnter");function jl(e,t){t&&t.pendingBranch?L(e)?t.effects.push(...e):t.effects.push(e):Uo(e)}const Ee=Symbol.for("v-fgt"),yn=Symbol.for("v-txt"),qe=Symbol.for("v-cmt"),mr=Symbol.for("v-stc"),ct=[];let pe=null;function Bl(e=!1){ct.push(pe=e?null:[])}function ri(){ct.pop(),pe=ct[ct.length-1]||null}let Nt=1;function xn(e,t=!1){Nt+=e,e<0&&pe&&t&&(pe.hasOnce=!0)}function kl(e){return e.dynamicChildren=Nt>0?pe||tt:null,ri(),Nt>0&&pe&&pe.push(e),e}function Kl(e,t,n,r,s,i){return kl(N(e,t,n,r,s,i,!0))}function Ht(e){return e?e.__v_isVNode===!0:!1}function jt(e,t){return e.type===t.type&&e.key===t.key}const si=({key:e})=>e??null,_n=({ref:e,ref_key:t,ref_for:n})=>(typeof e=="number"&&(e=""+e),e!=null?J(e)||te(e)||$(e)?{i:be,r:e,k:t,f:!!n}:e:null);function N(e,t=null,n=null,r=0,s=null,i=e===Ee?0:1,o=!1,l=!1){const c={__v_isVNode:!0,__v_skip:!0,type:e,props:t,key:t&&si(t),ref:t&&_n(t),scopeId:Ss,slotScopeIds:null,children:n,component:null,suspense:null,ssContent:null,ssFallback:null,dirs:null,transition:null,el:null,anchor:null,target:null,targetStart:null,targetAnchor:null,staticCount:0,shapeFlag:i,patchFlag:r,dynamicProps:s,dynamicChildren:null,appContext:null,ctx:be};return l?(vn(c,n),i&128&&e.normalize(c)):n&&(c.shapeFlag|=J(n)?8:16),Nt>0&&!o&&pe&&(c.patchFlag>0||i&6)&&c.patchFlag!==32&&pe.push(c),c}const Ce=Vl;function Vl(e,t=null,n=null,r=0,s=null,i=!1){if((!e||e===dl)&&(e=qe),Ht(e)){const l=xt(e,t,!0);return n&&vn(l,n),Nt>0&&!i&&pe&&(l.shapeFlag&6?pe[pe.indexOf(e)]=l:pe.push(l)),l.patchFlag=-2,l}if(sc(e)&&(e=e.__vccOpts),t){t=Ul(t);let{class:l,style:c}=t;l&&!J(l)&&(t.class=ht(l)),K(c)&&(er(c)&&!L(c)&&(c=ee({},c)),t.style=en(c))}const o=J(e)?1:ni(e)?128:pn(e)?64:K(e)?4:$(e)?2:0;return N(e,t,n,r,s,o,i,!0)}function Ul(e){return e?er(e)?ee({},e):qs(e)?ee({},e[ui]||e):e:null}function xt(e,t,n=!1,r=!1){const{props:s,ref:i,patchFlag:o,children:l,transition:c}=e,a=t?ql(s||{},t):s,d={__v_isVNode:!0,__v_skip:!0,type:e.type,props:a,key:a&&si(a),ref:t&&t.ref?n&&i?L(i)?i.concat(_n(t)):[i,_n(t)]:_n(t):i,scopeId:e.scopeId,slotScopeIds:e.slotScopeIds,children:l,target:e.target,targetStart:e.targetStart,targetAnchor:e.targetAnchor,staticCount:e.staticCount,shapeFlag:e.shapeFlag,patchFlag:t&&e.type!==Ee?o===-1?16:o|16:o,dynamicProps:e.dynamicProps,dynamicChildren:e.dynamicChildren,appContext:e.appContext,dirs:e.dirs,transition:c,component:e.component,suspense:e.suspense,ssContent:e.ssContent&&xt(e.ssContent),ssFallback:e.ssFallback&&xt(e.ssFallback),placeholder:e.placeholder,el:e.el,anchor:e.anchor,ctx:e.ctx,ce:e.ce,cacheIndex:e.cacheIndex};return c&&r&&Pt(d,c.clone(d)),d}function Wl(e=" ",t=0){return Ce(yn,null,e,t)}function He(e){return e==null||typeof e=="boolean"?Ce(qe):L(e)?Ce(Ee,null,e.slice()):Ht(e)?Ge(e):Ce(yn,null,String(e))}function Ge(e){return e.el===null&&e.patchFlag!==-1||e.memo?e:xt(e)}function vn(e,t){let n=0;const{shapeFlag:r}=e;if(t==null)t=null;else if(L(t))n=16;else if(typeof t=="object")if(r&65){const s=t.default;s&&(s._c&&(s._d=!1),vn(e,s()),s._c&&(s._d=!0));return}else{n=32;const s=t._;!s&&!qs(t)?t._ctx=be:s===3&&be&&(be.slots._===1?t._=1:(t._=2,e.patchFlag|=1024))}else if($(t)){if(r&65){vn(e,{default:t});return}t={default:t,_ctx:be},n=32}else t=String(t),r&64?(n=16,t=[Wl(t)]):n=8;e.children=t,e.shapeFlag|=n}function ql(...e){const t={};for(let n=0;n<e.length;n++){const r=e[n];for(const s in r)if(s==="class")t.class!==r.class&&(t.class=ht([t.class,r.class]));else if(s==="style")t.style=en([t.style,r.style]);else if(zt(s)){const i=t[s],o=r[s];o&&i!==o&&!(L(i)&&i.includes(o))?t[s]=i?[].concat(i,o):o:o==null&&i==null&&!Jt(s)&&(t[s]=o)}else s!==""&&(t[s]=r[s])}return t}function je(e,t,n,r=null){Se(e,t,7,[n,r])}const Gl=Hs();let ii=0;function Yl(){return ii}function zl(e,t,n){const r=e.type,s=(t?t.appContext:e.appContext)||Gl,i={uid:ii++,vnode:e,type:r,parent:t,appContext:s,root:null,next:null,subTree:null,effect:null,update:null,job:null,scope:new qr(!0),render:null,proxy:null,exposed:null,exposeProxy:null,withProxy:null,provides:t?t.provides:Object.create(s.provides),ids:t?t.ids:["",0,0],accessCache:null,renderCache:[],components:null,directives:null,propsOptions:Ys(r,s),emitsOptions:js(r,s),emit:null,emitted:null,propsDefaults:U,inheritAttrs:r.inheritAttrs,ctx:U,data:U,props:U,attrs:U,slots:U,refs:U,setupState:U,setupContext:null,suspense:n,suspenseId:n?n.pendingId:0,asyncDep:null,asyncResolved:!1,isMounted:!1,isUnmounted:!1,isDeactivated:!1,bc:null,c:null,bm:null,m:null,bu:null,u:null,um:null,bum:null,da:null,a:null,rtg:null,rtc:null,ec:null,sp:null};return i.ctx={_:i},i.root=t?t.root:i,i.emit=wl.bind(null,i),e.ce&&e.ce(i),i}let ue=null;const Jl=()=>ue||be;let wn,Bt;{const e=Qt(),t=(n,r)=>{let s;return(s=e[n])||(s=e[n]=[]),s.push(r),i=>{s.length>1?s.forEach(o=>o(i)):s[0](i)}};wn=t("__VUE_INSTANCE_SETTERS__",n=>ue=n),Bt=t("__VUE_SSR_SETTERS__",n=>Kt=n)}const kt=e=>{const t=ue;return wn(e),e.scope.on(),()=>{e.scope.off(),wn(t)}},oi=()=>{ue&&ue.scope.off(),wn(null)};function li(e){return e.vnode.shapeFlag&4}let Kt=!1;function Xl(e,t=!1,n=!1){t&&Bt(t);const{props:r,children:s}=e.vnode,i=li(e);Ol(e,r,i,t),Il(e,s,n||t);const o=i?Zl(e,t):void 0;return t&&Bt(!1),o}function Zl(e,t){const n=e.type;e.accessCache=Object.create(null),e.proxy=new Proxy(e.ctx,hl);const{setup:r}=n;if(r){_e();const s=e.setupContext=r.length>1?ec(e):null,i=kt(e),o=mt(r,e,0,[e.props,s]),l=Lr(o);if(ve(),i(),(l||e.sp)&&!It(e)&&Os(e),l){if(o.then(oi,oi),t)return o.then(c=>{Bt(!0);try{ci(e,c,t)}finally{Bt(!1)}}).catch(c=>{fn(c,e,0,void 0,!0),e.ssrRender=(a,d)=>d("<!---->")});e.asyncDep=o}else ci(e,o)}else fi(e)}function ci(e,t,n){$(t)?e.type.__ssrInlineRender?e.ssrRender=t:e.render=t:K(t)&&(e.setupState=gs(t)),fi(e)}function fi(e,t,n){const r=e.type;e.render||(e.render=r.render||Ie);{const s=kt(e);_e();try{pl(e)}finally{ve(),s()}}}const ui=Symbol(),Ql={get(e,t){return re(e,"get",""),t===ui?e:e[t]}};function ec(e){const t=n=>{e.exposed=n||{}};return{attrs:new Proxy(e.attrs,Ql),slots:e.slots,emit:e.emit,expose:t}}function Sn(e){return e.exposed?e.exposeProxy||(e.exposeProxy=new Proxy(gs(Ao(e.exposed)),{get(t,n){if(n in t)return t[n];if(n in Lt)return Lt[n](e)},has(t,n){return n in t||n in Lt}})):e.proxy}const tc=/(?:^|[-_])\w/g,nc=e=>e.replace(tc,t=>t.toUpperCase()).replace(/[-_]/g,"");function rc(e,t=!0){return $(e)?e.displayName||e.name:e.name||t&&e.__name}function ai(e,t,n=!1){let r=rc(t);if(!r&&t.__file){const s=t.__file.match(/([^/\\]+)\.\w+$/);s&&(r=s[1])}if(!r&&e){const s=i=>{for(const o in i)if(i[o]===t)return o};r=s(e.components)||e.parent&&s(e.parent.type.components)||s(e.appContext.components)}return r?nc(r):n?"App":"Anonymous"}function sc(e){return $(e)&&"__vccOpts"in e}const ic=(e,t)=>Fo(e,t,Kt);function oc(e,t,n){try{xn(-1);const r=arguments.length;return r===2?K(t)&&!L(t)?Ht(t)?Ce(e,null,[t]):Ce(e,t):Ce(e,null,t):(r>3?n=Array.prototype.slice.call(arguments,2):r===3&&Ht(n)&&(n=[n]),Ce(e,t,n))}finally{xn(1)}}const lc="3.5.47";/**
+* @vue/runtime-dom v3.5.47
+* (c) 2018-present Yuxi (Evan) You and Vue contributors
+* @license MIT
+**/let br;const di=typeof window<"u"&&window.trustedTypes;if(di)try{br=di.createPolicy("vue",{createHTML:e=>e})}catch{}const hi=br?e=>br.createHTML(e):e=>e,cc="http://www.w3.org/2000/svg",fc="http://www.w3.org/1998/Math/MathML",Ye=typeof document<"u"?document:null,pi=Ye&&Ye.createElement("template"),uc={insert:(e,t,n)=>{t.insertBefore(e,n||null)},remove:e=>{const t=e.parentNode;t&&t.removeChild(e)},createElement:(e,t,n,r)=>{const s=t==="svg"?Ye.createElementNS(cc,e):t==="mathml"?Ye.createElementNS(fc,e):n?Ye.createElement(e,{is:n}):Ye.createElement(e);return e==="select"&&r&&r.multiple!=null&&s.setAttribute("multiple",r.multiple),s},createText:e=>Ye.createTextNode(e),createComment:e=>Ye.createComment(e),setText:(e,t)=>{e.nodeValue=t},setElementText:(e,t)=>{e.textContent=t},parentNode:e=>e.parentNode,nextSibling:e=>e.nextSibling,querySelector:e=>Ye.querySelector(e),setScopeId(e,t){e.setAttribute(t,"")},insertStaticContent(e,t,n,r,s,i){const o=n?n.previousSibling:t.lastChild;if(s&&(s===i||s.nextSibling))for(;t.insertBefore(s.cloneNode(!0),n),!(s===i||!(s=s.nextSibling)););else{pi.innerHTML=hi(r==="svg"?`<svg>${e}</svg>`:r==="mathml"?`<math>${e}</math>`:e);const l=pi.content;if(r==="svg"||r==="mathml"){const c=l.firstChild;for(;c.firstChild;)l.appendChild(c.firstChild);l.removeChild(c)}t.insertBefore(l,n)}return[o?o.nextSibling:t.firstChild,n?n.previousSibling:t.lastChild]}},ac=Symbol("_vtc");function dc(e,t,n){const r=e[ac];r&&(t=(t?[t,...r]:[...r]).join(" ")),t==null?e.removeAttribute("class"):n?e.setAttribute("class",t):e.className=t}const Tn=Symbol("_vod"),gi=Symbol("_vsh"),En={name:"show",beforeMount(e,{value:t},{transition:n}){e[Tn]=e.style.display==="none"?"":e.style.display,n&&t?n.beforeEnter(e):Vt(e,t)},mounted(e,{value:t},{transition:n}){n&&t&&n.enter(e)},updated(e,{value:t,oldValue:n},{transition:r}){!t!=!n&&(r?t?(r.beforeEnter(e),Vt(e,!0),r.enter(e)):r.leave(e,()=>{Vt(e,!1)}):Vt(e,t))},beforeUnmount(e,{value:t}){Vt(e,t)}};function Vt(e,t){e.style.display=t?e[Tn]:"none",e[gi]=!t}const hc=Symbol(""),pc=/(?:^|;)\s*display\s*:/;function gc(e,t,n){const r=e.style,s=J(n);let i=!1;if(n&&!s){if(t)if(J(t))for(const o of t.split(";")){const l=o.slice(0,o.indexOf(":")).trim();n[l]==null&&Ut(r,l,"")}else for(const o in t)n[o]==null&&Ut(r,o,"");for(const o in n){o==="display"&&(i=!0);const l=n[o];l!=null?bc(e,o,!J(t)&&t?t[o]:void 0,l)||Ut(r,o,l):Ut(r,o,"")}}else if(s){if(t!==n){const o=r[hc];o&&(n+=";"+o),r.cssText=n,i=pc.test(n)}}else t&&e.removeAttribute("style");Tn in e&&((!s||t!==n)&&(e[Tn]=i?r.display:""),e[gi]&&(r.display="none"))}const Cn=/\s*!important$/;function Ut(e,t,n){if(L(n))n.forEach(r=>Ut(e,t,r));else if(n==null&&(n=""),t.startsWith("--"))Cn.test(n)?e.setProperty(t,n.replace(Cn,""),"important"):e.setProperty(t,n);else{const r=mc(e,t);Cn.test(n)?e.setProperty(nt(r),n.replace(Cn,""),"important"):e[r]=n}}const mi=["Webkit","Moz","ms"],yr={};function mc(e,t){const n=yr[t];if(n)return n;let r=ye(t);if(r!=="filter"&&r in e)return yr[t]=r;r=Nr(r);for(let s=0;s<mi.length;s++){const i=mi[s]+r;if(i in e)return yr[t]=i}return t}function bc(e,t,n,r){return e.tagName==="TEXTAREA"&&(t==="width"||t==="height")&&J(r)&&n===r}const bi="http://www.w3.org/1999/xlink";function yi(e,t,n,r,s,i=oo(t)){r&&t.startsWith("xlink:")?n==null?e.removeAttributeNS(bi,t.slice(6,t.length)):e.setAttributeNS(bi,t,n):n==null||i&&!Br(n)?e.removeAttribute(t):e.setAttribute(t,i?"":De(n)?String(n):n)}function xi(e,t,n,r,s){if(t==="innerHTML"||t==="textContent"){n!=null&&(e[t]=t==="innerHTML"?hi(n):n);return}const i=e.tagName;if(t==="value"&&i!=="PROGRESS"&&!i.includes("-")){const l=i==="OPTION"?e.getAttribute("value")||"":e.value,c=n==null?e.type==="checkbox"?"on":"":String(n);(l!==c||!("_value"in e))&&(e.value=c),n==null&&e.removeAttribute(t),e._value=n;return}let o=!1;if(n===""||n==null){const l=typeof e[t];l==="boolean"?n=Br(n):n==null&&l==="string"?(n="",o=!0):l==="number"&&(n=0,o=!0)}try{e[t]=n}catch{}o&&e.removeAttribute(s||t)}function yc(e,t,n,r){e.addEventListener(t,n,r)}function xc(e,t,n,r){e.removeEventListener(t,n,r)}const _i=Symbol("_vei");function _c(e,t,n,r,s=null){const i=e[_i]||(e[_i]={}),o=i[t];if(r&&o)o.value=r;else{const[l,c]=Sc(t);if(r){const a=i[t]=Cc(r,s);yc(e,l,a,c)}else o&&(xc(e,l,o,c),i[t]=void 0)}}const vc=/(Once|Passive|Capture)$/,wc=/^on:?(?:Once|Passive|Capture)$/;function Sc(e){let t,n;for(;(n=e.match(vc))&&!wc.test(e);)t||(t={}),e=e.slice(0,e.length-n[1].length),t[n[1].toLowerCase()]=!0;return[e[2]===":"?e.slice(3):nt(e.slice(2)),t]}let xr=0;const Tc=Promise.resolve(),Ec=()=>xr||(Tc.then(()=>xr=0),xr=Date.now());function Cc(e,t){const n=r=>{if(!r._vts)r._vts=Date.now();else if(r._vts<=n.attached)return;const s=n.value;if(L(s)){const i=r.stopImmediatePropagation;r.stopImmediatePropagation=()=>{i.call(r),r._stopped=!0};const o=s.slice(),l=[r];for(let c=0;c<o.length&&!r._stopped;c++){const a=o[c];a&&Se(a,t,5,l)}}else Se(s,t,5,[r])};return n.value=e,n.attached=Ec(),n}const vi=e=>e.charCodeAt(0)===111&&e.charCodeAt(1)===110&&e.charCodeAt(2)>96&&e.charCodeAt(2)<123,Mc=(e,t,n,r,s,i)=>{const o=s==="svg";t==="class"?dc(e,r,o):t==="style"?gc(e,n,r):zt(t)?Jt(t)||_c(e,t,n,r,i):(t[0]==="."?(t=t.slice(1),!0):t[0]==="^"?(t=t.slice(1),!1):Oc(e,t,r,o))?(xi(e,t,r),!e.tagName.includes("-")&&(t==="value"||t==="checked"||t==="selected")&&yi(e,t,r,o,i,t!=="value")):e._isVueCE&&(Ac(e,t)||e._def.__asyncLoader&&(/[A-Z]/.test(t)||!J(r)))?xi(e,ye(t),r,i,t):(t==="true-value"?e._trueValue=r:t==="false-value"&&(e._falseValue=r),yi(e,t,r,o))};function Oc(e,t,n,r){if(r)return!!(t==="innerHTML"||t==="textContent"||t in e&&vi(t)&&$(n));if(t==="spellcheck"||t==="draggable"||t==="translate"||t==="autocorrect"||t==="sandbox"&&e.tagName==="IFRAME"||t==="form"||t==="list"&&e.tagName==="INPUT"||t==="type"&&e.tagName==="TEXTAREA")return!1;if(t==="width"||t==="height"){const s=e.tagName;if(s==="IMG"||s==="VIDEO"||s==="CANVAS"||s==="SOURCE")return!1}return vi(t)&&J(n)?!1:t in e}function Ac(e,t){const n=e._def.props;if(!n)return!1;const r=ye(t);return Array.isArray(n)?n.some(s=>ye(s)===r):Object.keys(n).some(s=>ye(s)===r)}const Pc=["ctrl","shift","alt","meta"],Rc={stop:e=>e.stopPropagation(),prevent:e=>e.preventDefault(),self:e=>e.target!==e.currentTarget,ctrl:e=>!e.ctrlKey,shift:e=>!e.shiftKey,alt:e=>!e.altKey,meta:e=>!e.metaKey,left:e=>"button"in e&&e.button!==0,middle:e=>"button"in e&&e.button!==1,right:e=>"button"in e&&e.button!==2,exact:(e,t)=>Pc.some(n=>e[`${n}Key`]&&!t.includes(n))},_r=(e,t)=>{if(!e)return e;const n=e._withMods||(e._withMods={}),r=t.join(".");return n[r]||(n[r]=(s,...i)=>{for(let o=0;o<t.length;o++){const l=Rc[t[o]];if(l&&l(s,t))return}return e(s,...i)})},Ic=ee({patchProp:Mc},uc);let wi;function Dc(){return wi||(wi=Ll(Ic))}const Lc=(...e)=>{const t=Dc().createApp(...e),{mount:n}=t;return t.mount=r=>{const s=$c(r);if(!s)return;const i=t._component;!$(i)&&!i.render&&!i.template&&(i.template=s.innerHTML),s.nodeType===1&&(s.textContent="");const o=n(s,!1,Fc(s));return s instanceof Element&&(s.removeAttribute("v-cloak"),s.setAttribute("data-v-app","")),o},t};function Fc(e){if(e instanceof SVGElement)return"svg";if(typeof MathMLElement=="function"&&e instanceof MathMLElement)return"mathml"}function $c(e){return J(e)?document.querySelector(e):e}const Nc={class:"hd",id:"hd"},Hc=["title","aria-label","aria-expanded"],jc={class:"bd",id:"bd"},Bc={class:"pct"},kc={id:"pct"},Kc={class:"sub",id:"sub"},Vc={class:"bar"},Uc={class:"row"},Wc={id:"ep"},qc={class:"row"},Gc={id:"cur"},Yc={class:"row"},zc={id:"rem-ep"},Jc={class:"row"},Xc={id:"rem"},Zc={id:"rate"},Qc={class:"row predict",id:"ep-predict-row"},ef={id:"ep-predict-label"},tf={id:"ep-predict"},nf={class:"row predict",id:"col-predict-row"},rf={id:"col-predict-label"},sf={id:"col-predict"},of={class:"ft"},lf=["title"],cf={id:"order-text"},ff=Ms({__name:"Card",props:{vm:{},open:{type:Boolean},dark:{type:Boolean}},emits:["toggle","close","order"],setup(e,{emit:t}){const n=t;return(r,s)=>(Bl(),Kl("div",{class:ht(["card",{folded:!e.open,dark:e.dark}]),id:"card"},[N("div",Nc,[s[3]||(s[3]=N("span",{class:"dot"},null,-1)),s[4]||(s[4]=N("span",{class:"ttl",id:"ttl"},"合集总进度",-1)),dn(N("span",{class:"hdpct",id:"hd-pct"},oe(e.vm.percentText),513),[[En,!e.open]]),N("button",{class:"mini",id:"fold",title:e.open?"收起内容（只留标题栏）":"展开内容","aria-label":e.open?"收起内容":"展开内容","aria-expanded":e.open,onClick:s[0]||(s[0]=_r(i=>n("toggle"),["stop"]))},oe(e.open?"−":"+"),9,Hc),N("button",{class:"mini close",id:"close",title:"关闭（刷新页面后才会再出现）","aria-label":"关闭",onClick:s[1]||(s[1]=_r(i=>n("close"),["stop"]))},"×")]),dn(N("div",jc,[N("div",Bc,[N("span",kc,oe(e.vm.percentNumber),1),s[5]||(s[5]=N("em",null,"%",-1))]),N("div",Kc,oe(e.vm.summaryText),1),N("div",Vc,[N("div",{class:"fill",id:"fill",style:en({width:e.vm.fillWidth})},null,4)]),N("div",Uc,[s[6]||(s[6]=N("span",null,"当前集数",-1)),N("b",Wc,oe(e.vm.episodeText),1)]),N("div",qc,[s[7]||(s[7]=N("span",null,"本集进度",-1)),N("b",Gc,oe(e.vm.currentText),1)]),N("div",Yc,[s[8]||(s[8]=N("span",null,"本集剩余时长",-1)),N("b",zc,oe(e.vm.episodeRemainText),1)]),N("div",Jc,[s[9]||(s[9]=N("span",null,"合集剩余时长",-1)),N("b",Xc,oe(e.vm.remainText),1)]),N("div",{class:ht(["row",{predict:e.vm.showPredict}]),id:"rate-row"},[s[10]||(s[10]=N("span",null,"当前倍速",-1)),N("b",Zc,oe(e.vm.rateText),1)],2),dn(N("div",Qc,[N("span",ef,oe(e.vm.episodePredictLabel),1),N("b",tf,oe(e.vm.episodePredictText),1)],512),[[En,e.vm.showPredict]]),dn(N("div",nf,[N("span",rf,oe(e.vm.collectionPredictLabel),1),N("b",sf,oe(e.vm.collectionPredictText),1)],512),[[En,e.vm.showPredict]]),N("div",of,[s[12]||(s[12]=N("span",null,"按住标题可拖动",-1)),N("button",{class:ht(["order",{on:e.vm.reversed}]),id:"order",title:"当前按"+e.vm.orderText+"排列，点一下切换",onClick:s[2]||(s[2]=_r(i=>n("order"),["stop"]))},[s[11]||(s[11]=N("svg",{class:"ico",viewBox:"0 0 16 16",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"},[N("path",{d:"M4.6 13.4V3.2M2.9 4.9l1.7-1.7 1.7 1.7"}),N("path",{d:"M11.4 2.6v10.2M9.7 11.1l1.7 1.7 1.7-1.7"})],-1)),N("span",cf,oe(e.vm.orderText),1)],10,lf)])],512),[[En,e.open]])],2))}}),uf=".card{--blue: #00aeec;width:252px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 8px 28px #0000001f,0 2px 6px #0000000f;color:#18191c;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Hiragino Sans GB,Microsoft YaHei,sans-serif;font-size:12px;line-height:1.5;user-select:none;-webkit-font-smoothing:antialiased;overflow:hidden;opacity:.97;pointer-events:auto}.card:hover{opacity:1}.hd{display:flex;align-items:center;gap:4px;padding:9px 8px 9px 10px;cursor:grab;pointer-events:auto}.hd:active{cursor:grabbing}.dot{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none;box-shadow:0 0 0 3px #00aeec26}.ttl{flex:1;min-width:0;padding-left:2px;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hdpct{flex:none;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--blue);padding:0 4px;white-space:nowrap}.mini{width:20px;height:20px;border:0;background:transparent;color:#9499a0;font-size:15px;line-height:1;border-radius:6px;cursor:pointer;padding:0;font-family:inherit;flex:none;display:flex;align-items:center;justify-content:center}.mini:hover{background:#eef0f2;color:#18191c}.mini.close{font-size:16px;line-height:1}.mini.close:hover{background:#ffece8;color:#f0604b}.bd{padding:1px 12px 11px}.card.folded .bd{display:none}.pct{display:flex;align-items:baseline;gap:1px;font-weight:700;letter-spacing:-.6px}.pct span{font-size:30px;line-height:1.05}.pct em{font-size:13px;font-style:normal;color:#9499a0;font-weight:600}.sub{margin-top:1px;font-size:11px;color:#9499a0}.bar{height:6px;border-radius:3px;background:#eef0f2;overflow:hidden;margin:9px 0}.fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#08f);transition:width .35s ease}.row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}.row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}.row.predict b{color:var(--blue)}.ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}.order{flex:none;display:inline-flex;align-items:center;gap:4px;border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}.order .ico{width:13px;height:13px;flex:none;display:block}.order:hover{border-color:#00aeec;color:#00aeec}.order.on{border-color:#00aeec;color:#00aeec;background:#00aeec14}.card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px #0000008c,0 2px 6px #0006}.card.dark .ttl,.card.dark .row b{color:#e6e8eb}.card.dark .pct span{color:#f4f5f7}.card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}.card.dark .bar{background:#31353b}.card.dark .row{color:#9aa0a8}.card.dark .row.predict b,.card.dark .hdpct{color:#5ec8f5}.card.dark .mini{color:#8b9098}.card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}.card.dark .mini.close:hover{background:#3a2427;color:#ff8a75}.card.dark .order{border-color:#343941;color:#8b9098}.card.dark .order.on{border-color:#00aeec;color:#5ec8f5;background:#00aeec24}#bcp-app{display:block}",Si=.25;function vr(e){const t=Math.round(Math.max(Number(e)||1,Si)*100)/100;return`${t%1===0?t.toFixed(1):String(t)}x`}function af(){return{percent:0,percentText:"0.0%",percentNumber:"0.0",fillWidth:"0%",summaryText:"已看 00:00 / 共 00:00",episodeText:"-",currentText:"-",totalText:"00:00",watchedText:"00:00",episodeRemainText:"-",remainText:"-",rateText:"-",episodePredictText:"-",collectionPredictText:"-",episodePredictLabel:`本集剩余按 ${vr(1)} 预计`,collectionPredictLabel:`合集剩余按 ${vr(1)} 预计`,showPredict:!1,reversed:!1,orderText:"正序"}}function df(e){const t=Math.max(Number(e.rate)||1,Si),n=Math.abs(t-1)<=.01,r=vr(t),s=Pe(e.percent,0,100),i=Fi(e.percent),o=Je(e.total),l=Je(e.remain),c=Je(e.watched),a=Math.max(0,(Number(e.currentDuration)||0)-(Number(e.watchedInCurrent)||0)),d=Je(Math.round(a/t)),h=Je(Math.round(e.remain/t));return{percent:s,percentText:i,percentNumber:i.slice(0,-1),fillWidth:`${s.toFixed(2)}%`,summaryText:`已看 ${c} / 共 ${o}`,episodeText:e.count?`${e.index+1} / ${e.count} 集`:"-",currentText:`${Je(e.watchedInCurrent)} / ${Je(e.currentDuration)}`,totalText:o,watchedText:c,episodeRemainText:Je(a),remainText:l,rateText:r,episodePredictText:d,collectionPredictText:h,episodePredictLabel:`本集剩余按 ${r} 预计`,collectionPredictLabel:`合集剩余按 ${r} 预计`,showPredict:!n,reversed:!!e.reversed,orderText:e.reversed?"倒序":"正序"}}const hf=["pointerdown","mousedown","click","dblclick","contextmenu"];function pf(e){for(const t of hf)e.addEventListener(t,n=>n.stopPropagation(),!1)}const Mn=4,Ti=3;function gf(e,t){let n=null;function r(o){if(o.button!==0)return;const l=o.target;if(l&&typeof l.closest=="function"&&l.closest("button"))return;const a=t.host().getBoundingClientRect();n={dx:o.clientX-a.left,dy:o.clientY-a.top,startX:o.clientX,startY:o.clientY,left:a.left,top:a.top,moved:!1},window.addEventListener("pointermove",s),window.addEventListener("pointerup",i),window.addEventListener("pointercancel",i)}function s(o){var v;if(!n)return;if(!n.moved){if(Math.abs(o.clientX-n.startX)<=Ti&&Math.abs(o.clientY-n.startY)<=Ti)return;n.moved=!0,(v=t.onStart)==null||v.call(t);const P=t.host();P.style.right="auto",P.style.bottom="auto",P.style.left=`${n.left}px`,P.style.top=`${n.top}px`}const l=t.host(),c=l.offsetWidth,a=l.offsetHeight,d=Pe(o.clientX-n.dx,Mn,window.innerWidth-c-Mn),h=Pe(o.clientY-n.dy,Mn,window.innerHeight-a-Mn);l.style.left=`${d}px`,l.style.top=`${h}px`}function i(){if(!n)return;const o=n.moved;n=null,window.removeEventListener("pointermove",s),window.removeEventListener("pointerup",i),window.removeEventListener("pointercancel",i),o&&t.onEnd()}e.addEventListener("pointerdown",r)}const ne=8;function Ei(e,t,n,r){return{left:e,top:t,right:e+n,bottom:t+r}}function _t(e,t,n){return n<t?t:Math.min(Math.max(e,t),n)}function mf(e,t){const n=Math.min(e.right,t.right)-Math.max(e.left,t.left),r=Math.min(e.bottom,t.bottom)-Math.max(e.top,t.top);return n<=0||r<=0?0:n*r}function bf(e){return e.weight>0?e.weight:1}function yf(e){return!!e&&e.right>e.left&&e.bottom>e.top}function Ci(e,t){let n=0;for(const r of t){const s=mf(e,r);s>0&&(n+=s*bf(r))}return n}function xf(e,t,n){const r=Math.max(ne,n.width-e.width-ne),s=Math.max(ne,n.height-e.height-ne),i=[{left:r,top:s},{left:ne,top:s},{left:r,top:ne},{left:ne,top:ne}];for(const o of t)i.push({left:o.right+ne,top:_t(o.top,ne,s)}),i.push({left:o.left-e.width-ne,top:_t(o.top,ne,s)}),i.push({left:_t(o.right-e.width,ne,r),top:o.top-e.height-ne}),i.push({left:_t(o.right-e.width,ne,r),top:o.bottom+ne});return i.map(o=>({left:_t(o.left,ne,r),top:_t(o.top,ne,s)}))}function _f(e,t,n){if(!e||!n||!(e.width>0)||!(e.height>0))return null;const r=(t||[]).filter(yf);if(!r.length)return null;const s=Ei(e.left,e.top,e.width,e.height),i=Ci(s,r);if(i===0)return null;const o=xf(e,r,n);let l=null,c=i;for(const a of o){const d=Ei(a.left,a.top,e.width,e.height),h=Ci(d,r);h<c-1e-6&&(c=h,l=a)}return l}const vt=4;function vf(e){let t=!1,n=!1;function r(l,c){const a=e.host();a&&(a.style.right="auto",a.style.bottom="auto",a.style.left=`${Math.round(l)}px`,a.style.top=`${Math.round(c)}px`)}function s(l){const c=e.host();if(!c)return;const a=l||c.getBoundingClientRect();if(!a.width||!a.height)return;const d=Math.max(vt,window.innerWidth-a.width-vt),h=Math.max(vt,window.innerHeight-a.height-vt),v=Pe(a.left,vt,d),P=Pe(a.top,vt,h);Math.abs(v-a.left)<.5&&Math.abs(P-a.top)<.5||r(v,P)}function i(){const l=e.host();if(!l||!l.isConnected||e.isDragging()||e.isHidden())return;const c=l.getBoundingClientRect();if(!c.width||!c.height)return;if(t){s(c);return}const a=_f({left:c.left,top:c.top,width:c.width,height:c.height},e.obstacles()||[],{width:window.innerWidth,height:window.innerHeight});a&&r(a.left,a.top)}function o(){n||(n=!0,ys(()=>{n=!1,i()}))}return{layout:i,schedule:o,clampIntoView:s,markManual(){t=!0},isManual(){return t}}}const wf=20,Sf=20,Tf=2147483e3;function Ef(e){const t=Po(af()),n=tr(!1),r=tr(!1),s=tr(!1);let i=null,o=null,l=null,c=!0,a=!1;const d=vf({host:()=>i,obstacles:()=>e.obstacles?e.obstacles():[],isDragging:()=>a,isHidden:()=>s.value||!c}),h=Ms({name:"BcpCardRoot",setup(){return()=>oc(ff,{vm:t.value,open:n.value,dark:r.value,onToggle:v,onClose:P,onOrder:()=>{var O;return(O=e.onOrder)==null?void 0:O.call(e)}})}});function v(){var E;const O=!n.value;n.value=O,(E=e.onToggle)==null||E.call(e,O),d.schedule()}function P(){s.value||(s.value=!0,y())}function y(){i&&(i.style.display=c&&!s.value?"":"none")}function _(){if(i&&i.isConnected){d.layout();return}i=document.createElement("div"),i.id=e.hostId,i.style.cssText=`position:fixed;z-index:${Tf};pointer-events:none;right:${wf}px;bottom:${Sf}px;`;const O=e.positionStore.load();O&&(d.markManual(),i.style.right="auto",i.style.bottom="auto",i.style.left=`${O.left}px`,i.style.top=`${O.top}px`),o=i.attachShadow({mode:"open"});const E=document.createElement("style");E.textContent=uf,o.appendChild(E);const D=document.createElement("div");D.id="bcp-app",o.appendChild(D),(document.body||document.documentElement).appendChild(i),l=Lc(h),l.mount(D);const H=o.getElementById("card");H&&pf(H);const Z=o.getElementById("hd");Z&&gf(Z,{host:()=>i,onStart:()=>{a=!0},onEnd:()=>{a=!1,d.markManual(),d.clampIntoView();const C=i.getBoundingClientRect();e.positionStore.save({left:Math.round(C.left),top:Math.round(C.top)})}}),At([t,n],()=>d.schedule(),{flush:"post"}),At(s,y),window.addEventListener("resize",()=>d.schedule()),y(),d.layout()}function A(O){t.value=O}return{mount:_,paint:A,layout:()=>d.layout(),setOpen(O){var E;O!==n.value&&(n.value=O,(E=e.onToggle)==null||E.call(e,O))},setDark(O){r.value=!!O},setVisible(O){c=!!O,y()},isMounted:()=>!!(i&&i.isConnected&&o&&o.getElementById("card")),isOpen:()=>n.value,isClosed:()=>s.value}}const On={position:"bcp.pos",order:"bcp.order"},Cf={host:"bcp-host"},Mf=800,Of=300,Af=12,Pf=8,Rf=6,If=10,Df=40;function Lf(){const e=zi(),t=Wi(),n=qi(t),r=Yi(t);let s=null,i=0,o=0,l=location.href,c=null,a=null;const d={load(){const C=Pr(e,On.position,null);if(!C||typeof C!="object")return null;const Y=C;return typeof Y.left!="number"||typeof Y.top!="number"?null:{left:Y.left,top:Y.top}},save(C){Rr(e,On.position,C)}},h=Pr(e,On.order,{});function v(C){return!!C&&h[C]===1}function P(C,Y){if(!C)return;Y?h[C]=1:delete h[C];const ae=Object.keys(h);for(const Me of ae.slice(0,Math.max(0,ae.length-Df)))delete h[Me];Rr(e,On.order,h)}const y=Ef({hostId:Cf.host,positionStore:d,obstacles:n.obstacles,onOrder:_});function _(){s&&(s.reversed=!s.reversed,P(s.key,s.reversed),E())}function A(){const C=n.resolve();!C||C.episodes.length<2||s&&s.key===C.key&&s.currentIndex===C.currentIndex&&s.episodes.length===C.episodes.length||(C.reversed=v(C.key),s=C,o=0,y.mount(),y.setVisible(!0),E())}function O(){if(c!==null&&i%Rf!==0)return;const C=t.detectDark();C!==c&&(c=C,y.setDark(C))}function E(){!s||!y.isMounted()||(y.paint(df(r.compute(s))),O())}function D(){if(i++,location.href!==l){l=location.href,s=null,i=0,o=0,n.invalidate();try{A()}catch{}return}if(s){E();return}if(o++,o===If&&y.setVisible(!1),i<Af||i%Pf===0)try{A()}catch{}}function H(){a=setInterval(()=>{try{D()}catch{}},Mf);const C=()=>{try{A()}catch{}};document.readyState==="loading"?document.addEventListener("DOMContentLoaded",C,{once:!0}):setTimeout(C,Of)}function Z(){a&&clearInterval(a),a=null}return{start:H,stop:Z,buildModel:A}}function Ff(){if(window.__BCP_CS__)return!0;window.__BCP_CS__=!0;try{if(document.documentElement.getAttribute("data-bcp")==="1")return!0;document.documentElement.setAttribute("data-bcp","1")}catch{}return!1}Ff()||Lf().start()})();

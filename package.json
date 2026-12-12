@@ -1,24 +1,38 @@
 {
   "name": "bilibili-collection-progress",
-  "version": "1.9.2",
+  "version": "2.0.0",
   "private": true,
   "description": "在 B 站视频合集 / 多P 视频中显示整个合集的总观看进度，并按当前倍速估算还需多久",
   "keywords": [
     "bilibili",
     "userscript",
     "chrome-extension",
-    "tampermonkey"
+    "tampermonkey",
+    "vue3",
+    "typescript"
   ],
   "author": "baoyulikey",
   "homepage": "https://github.com/baoyulikey/bilibili-collection-progress",
   "license": "MIT",
   "scripts": {
-    "build": "node scripts/build.js",
-    "test": "node --test",
-    "test:watch": "node --test --watch"
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check-bundle.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:preview": "node scripts/preview-page.mjs .build/preview.html 1.5 open",
+    "verify": "npm run typecheck && npm run build && npm run check && npm test"
   },
   "devDependencies": {
-    "jsdom": "^24.1.3"
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21",
+    "vitest": "^2.1.9",
+    "vue": "^3.5.47"
   },
   "engines": {
     "node": ">=18"

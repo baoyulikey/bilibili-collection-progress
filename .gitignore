@@ -12,3 +12,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# 构建中间产物
+.build/

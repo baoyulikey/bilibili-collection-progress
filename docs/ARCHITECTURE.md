@@ -10,36 +10,40 @@
 ## 2. 数据流
 
 ```
-                   ┌──────────────────────────────┐
-                   │ 1. 采集  src/core/site.js    │
-                   │   （collect.js 负责优先级+缓存）│
-                   │                              │
-  页面内联状态 ───▶ │  fromState()  ← 扫 <script>  │
-  (__INITIAL_STATE__)│                             │
-                   │  fromDom()    ← 选集列表 DOM  │
-                   └───────────────┬──────────────┘
+                   ┌────────────────────────────────┐
+                   │ 1. 采集  src/core/site.ts      │
+                   │   （collect.ts 负责优先级+缓存） │
+                   │                                │
+  页面内联状态 ───▶ │  fromState()  ← 扫 <script>    │
+  (__INITIAL_STATE__)│                               │
+                   │  fromDom()    ← 选集列表 DOM    │
+                   └───────────────┬────────────────┘
                                    │ model = { episodes, currentIndex, key, source }
                                    ▼
-                   ┌──────────────────────────────┐
-   <video> 状态 ───▶ │ 2. 计算  src/core/progress.js│
-   (currentTime /   │  compute(model) -> stats     │
-    duration /      └───────────────┬──────────────┘
+                   ┌────────────────────────────────┐
+   <video> 状态 ───▶ │ 2. 计算  src/core/progress.ts  │
+   (currentTime /   │  compute(model) -> stats       │
+    duration /      └───────────────┬────────────────┘
     playbackRate)                  │ stats = { total, watched, percent, ... }
                                    ▼
-                   ┌──────────────────────────────┐
-                   │ 3. 文案  src/ui/presenter.js │
-                   │  toViewModel(stats)          │
-                   └───────────────┬──────────────┘
+                   ┌────────────────────────────────┐
+                   │ 3. 文案  src/ui/view-model.ts  │
+                   │  toViewModel(stats)            │
+                   └───────────────┬────────────────┘
                                    │ vm = { percentText, summaryText, ... }
                                    ▼
-                      ┌──────────────────────────────┐
-                      │ 4. 渲染  src/ui/card.js      │
-                      │ Shadow DOM + 拖动 + 关闭/避让 │
-                      └──────────────────────────────┘
+                   ┌────────────────────────────────┐
+                   │ 4. 渲染  src/ui/Card.vue       │
+                   │  Shadow DOM 里的 Vue 组件       │
+                   └────────────────────────────────┘
 ```
 
-`src/app.js` 是编排层：决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试），
+`src/app.ts` 是编排层：决定什么时候重新取数据（首次进入 / SPA 换集 / 数据没建起来时重试），
 持有「正序还是倒序」「夜间模式」这类跨模块状态，其余模块都是无副作用或局部状态的。
+
+采集层、计算层、文案层、落点算法都是**纯逻辑 + 依赖注入**：`createSite(env)` 接收
+`document / window / location`，`createCollect(site)`、`createProgress(site)` 逐层接上。
+好处是测试可以塞一个假 document 进来，不必去 stub 全局变量；也让「谁依赖谁」在签名上就看得见。
 
 **只有一处 DOM 写入**：在 `body` 上挂一个 `#bcp-host`，里面是 Shadow DOM 卡片。
 收起只是给 `.card` 加一个 `folded` 类、把 `.bd`（内容区）`display:none`，宽度和标题栏都不变；
@@ -90,16 +94,41 @@
 
 | 模块 | 职责 | 依赖 |
 | --- | --- | --- |
-| `core/util.js` | clamp、补零、安全转数字、localStorage 读写 | — |
-| `core/duration.js` | `"04:15" → 255`、`255 → "04:15"`、百分比格式化 | util |
-| `core/site.js` | **站点适配层**：唯一认识 B 站的地方（类名、状态字段、夜间模式都在这里），对外只输出通用结构 | util, duration |
-| `core/collect.js` | 采集编排：数据优先级 + 缓存；`obstacles()` 给出带权重的避让目标（选集面板 / 播放器） | site |
-| `core/progress.js` | 进度计算（累计时长口径，支持倒序合集） | util, site |
-| `core/placement.js` | 浮层落点：在候选位置里挑「压到东西最少」的一个（纯几何） | — |
-| `ui/styles.js` | 卡片的 CSS 与 HTML 模板（全静态字符串） | — |
-| `ui/presenter.js` | 把 stats 转成界面文案（可单测） | util, duration |
-| `ui/card.js` | 悬浮卡片：Shadow DOM、展开 / 收起、拖动、位置持久化、落点避让、事件隔离 | styles, util, placement |
-| `app.js` | 编排：状态、主循环、模块装配、正序/倒序的选择记忆 | 以上全部 |
+| `core/util.ts` | clamp、补零、安全转数字（纯函数） | — |
+| `core/storage.ts` | localStorage 读写 + JSON 容错（隐私模式不抛错） | — |
+| `core/duration.ts` | `"04:15" → 255`、`255 → "04:15"`、百分比格式化 | util |
+| `core/site.ts` | **站点适配层**：唯一认识 B 站的地方（类名、状态字段、夜间模式），对外只输出通用结构；环境由外部注入 | util, duration |
+| `core/collect.ts` | 采集编排：数据优先级 + 缓存；`obstacles()` 给出带权重的避让目标 | site |
+| `core/progress.ts` | 进度计算（累计时长口径，支持倒序合集） | util, site |
+| `core/placement.ts` | 浮层落点：在候选位置里挑「压到东西最少」的一个（纯几何） | — |
+| `ui/card.css` | 卡片样式（`?inline` 读成字符串，只注入 Shadow DOM） | — |
+| `ui/Card.vue` | 卡片结构：7 行文案、展开/收起、夜间模式、三个按钮 | view-model 的类型 |
+| `ui/view-model.ts` | 把 stats 转成界面文案（可单测） | util, duration |
+| `ui/usePlacement.ts` | 宿主定位：自动避让 / 手动夹紧，`nextTick` 后量尺寸 | placement, util |
+| `ui/useDrag.ts` | 标题栏拖动（3px 阈值、按钮上不启动、松手不避让） | util |
+| `ui/shield.ts` | 卡片内 5 类事件不冒泡到页面 | — |
+| `ui/mount.ts` | 建宿主 + Shadow DOM + 挂 Vue，对外导出**命令式句柄** | Card.vue, card.css, 上面三个 |
+| `app.ts` | 编排：状态、主循环、正序/倒序选择记忆 | 以上全部 |
+| `entry.ts` | 单实例守卫 + 启动 | app |
+
+### Vue 管什么、不管什么
+
+这是 Vue 化之后最重要的一条边界，改代码前先看这张表：
+
+| 职责 | 归属 | 理由 |
+| --- | --- | --- |
+| Shadow DOM 内部的结构、文案、class、进度条宽度 | **Vue**（`Card.vue`） | 声明式，7 行文案一一对应 |
+| 展开 / 收起的 `display`、夜间模式 class | **Vue**（`v-show` / `:class`） | 与结构同源 |
+| `#bcp-host` 的 `left / top / right / bottom` | **命令式**（`usePlacement`） | 每帧都在改，且拖动中不能触发重渲染 |
+| 拖动全过程 | **命令式**（`useDrag`） | 拖动中若 patch，量到的矩形会比指针慢一帧 |
+| 宿主 `display:none`（关闭 / 拿不到数据） | **命令式**（`mount.ts`） | 关闭后要保证「连 patch 都不要发生」 |
+| 800ms 主循环、href 变化判断 | **命令式**（`app.ts`） | 是采集节奏，与渲染无关 |
+
+一句话：**Vue 负责卡片里面长什么样，命令式负责卡片待在哪里。**
+1.7.1 那个「松手瞬移」的根因就是位置和渲染耦合在一起，两者再交叉一次只会把坑挖得更隐蔽。
+
+`mount.ts` 对外暴露的句柄与 1.9.2 手写 DOM 版**完全一致**（`mount / paint / setOpen / setDark /
+setVisible / isMounted / isOpen / isClosed`），所以 `app.ts` 完全不需要知道 Vue 的存在。
 
 ## 4. 计算口径（核心约定）
 
@@ -164,9 +193,9 @@ window.__INITIAL_STATE__ = {
     └── .simple-base-item > .name + .stat-item.duration「04:15」
 ```
 
-`site.js` 里还列了几套备选选择器（`.video-section-list`、`.list-box`、`.cur-list`），
-命中任意一套即可工作。所有选择器、状态字段名、夜间模式类名都只出现在 `site.js` ——
-**B 站改版时只需要改这一个文件**，`collect / progress / card / presenter` 一行都不用动。
+`site.ts` 里还列了几套备选选择器（`.video-section-list`、`.list-box`、`.cur-list`），
+命中任意一套即可工作。所有选择器、状态字段名、夜间模式类名都只出现在 `site.ts` ——
+**B 站改版时只需要改这一个文件**，`collect / progress / Card.vue / view-model` 一行都不用动。
 
 ## 6. 几个关键设计决定
 
@@ -181,12 +210,26 @@ window.__INITIAL_STATE__ = {
 
 ### 6.2 为什么源码拆模块，产物却是单文件
 
-- 扩展的 content script 不支持 ESM，引入打包器会让「改一行→跑一次」变重；
-- 这个项目要求「加载已解压」就能用，产物必须开箱可读；
-- 用户脚本也只能是单文件。
+三件事同时成立，才逼出「源码多文件 + 产物单文件」：
 
-所以 `scripts/build.js` 做纯文本拼接：`src/` 里每个模块是 `(function (BCP) {...})(__BCP__)`，
-共享外层声明的 `__BCP__` 命名空间。零依赖、无压缩、产物可直接阅读。
+- 扩展的 content script 不支持 ESM；
+- 用户脚本只能是单文件；
+- 产物必须「加载已解压」就能用，所以 `content.js` 提交进仓库。
+
+2.0.0 起用 Vite 打成 IIFE（`scripts/build.mjs`），原因不再是「零依赖」，而是 Vue 单文件组件
+必须经过编译。仍然坚持的几条：
+
+| 约束 | 做法 |
+| --- | --- |
+| 不能运行时拼界面（MV3 CSP 禁 `eval`） | 模板由 `@vue/compiler-sfc` 在构建期编译，产物里只有 render 函数；`scripts/check-bundle.mjs` 断言产物不含 `new Function` / `eval(` |
+| 样式不能进 `document.head` | `card.css` 用 `?inline` 读成字符串，挂载时塞进 Shadow DOM 的 `<style>` |
+| 单文件、零网络 | Vue 运行时内联进同一个 IIFE，不设 external |
+| 老内核（Chromium 88+） | `build.target: 'chrome87'` |
+| 打开就能读懂 | 额外产出一份 `dist/*.readable.js`（不压缩）。业务代码在 `src/`，产物里的框架代码不用读 |
+
+还有一处容易被忽略的构建细节：库模式下 Vite **不会**替换 `process.env.NODE_ENV`，
+所以 `vite.config.ts` 里显式 `define` 成 `"production"`。不这么做，产物在浏览器里第一次调用
+Vue 内部的 dev 判断时会抛 `ReferenceError: process is not defined`，卡片整块不显示。
 
 ### 6.3 扩展版与油猴版如何共存
 
@@ -210,7 +253,7 @@ document.documentElement.setAttribute('data-bcp', '1');
 权重让取舍可以表达：`OBSTACLE_WEIGHT = { panel: 4, player: 1 }` —— 选集列表必须能点，
 播放器只是不该被挡；两者都避不开时（1366×768 下展开的卡片确实没有空位），宁可压播放器一角。
 
-代价函数是纯几何的，所以 `tests/placement.test.js` 用真实量测的矩形跑，不需要 DOM。
+代价函数是纯几何的，所以 `tests/core/placement.test.ts` 用真实量测的矩形跑，不需要 DOM。
 
 ## 7. SPA 处理
 
@@ -221,17 +264,25 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 
 ## 8. 测试策略
 
+`npm test` 跑 Vitest（jsdom 环境），`npm run verify` 还会先过 `tsc --noEmit`、构建与产物体检。
+
 | 层次 | 文件 | 覆盖 |
 | --- | --- | --- |
-| 纯函数 | `tests/duration.test.js` | 时长/百分比的边界值 |
-| 采集 | `tests/collect.test.js` | 状态解析（含 `undefined` 兜底）、合集/多P、缺失时长降级、DOM 兜底 |
-| 计算 | `tests/progress.test.js` | 首集、跳集、无 video、时长换算、越界、播完、倒序合集 |
-| 文案 | `tests/presenter.test.js` | 小数位、倍速标注、倍速行恒显、非 1x 才多两行预计、越界夹取 |
-| 落点 | `tests/placement.test.js` | 干净不动、压面板挪开、收起态（同宽只矮一点）避让、面板优先于播放器、不越视口 |
-| 端到端 | `tests/integration.test.js` | 在 jsdom 里跑**构建产物**：数字文案、默认收起（只折内容区）/ 展开 / 再收起、`×` 关闭后不复活、按在按钮上不拖动、点击不冒泡、拖到播放器上松手不被挪走、正序倒序切换与记忆 |
+| 纯函数 | `tests/core/duration.test.ts` | 时长 / 百分比的边界值 |
+| 采集 | `tests/core/site.test.ts` | 状态解析（含 `undefined` 兜底）、合集 / 多P、缺失时长降级、DOM 兜底、面板矩形 |
+| 计算 | `tests/core/progress.test.ts` | 首集、跳集、无 video、时长换算、越界、播完、倒序合集 |
+| 文案 | `tests/ui/view-model.test.ts` | 小数位、倍速标注、倍速行恒显、非 1x 才多两行预计、越界夹取 |
+| 落点 | `tests/core/placement.test.ts` | 干净不动、压面板挪开、收起态避让、面板优先于播放器、不越视口 |
+| 端到端 | `tests/page/integration.test.ts` | 在 jsdom 里跑**构建产物**：数字文案、默认收起 / 展开 / 再收起、`×` 关闭后不复活、按在按钮上不拖动、点击不冒泡、拖到播放器上松手不被挪走、展开后重新落点、正序倒序切换与记忆 |
 
-测试页面由 `tests/support/page.js` 现场生成，不提交真实页面 HTML
+测试页面由 `tests/support/page.ts` 现场生成，不提交真实页面 HTML
 （体积大，且是人家的页面内容）。结构对应关系见上文第 5 节。
+
+端到端这层**加载的是 `content.js` 产物而不是 `src/`**：这样构建链本身也在被测范围内
+（例如样式忘了 `?inline` 就会表现为卡片没有样式）。两个必须知道的写法：
+
+- 点击后要等一次宏任务再断言（Vue 的 DOM 更新是异步的）；
+- jsdom 没有布局，所有矩形都是 0，涉及位置的用例都显式覆写 `getBoundingClientRect`。
 
 ## 9. 扩展与油猴版差异
 
