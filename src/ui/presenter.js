@@ -31,9 +31,16 @@
     var remainText = duration.formatDuration(stats.remain);
     var watchedText = duration.formatDuration(stats.watched);
 
-    // 「还需多久」= 剩余内容时长 ÷ 当前倍速。
+    // 本集还剩多少内容（秒）。currentDuration 可能因为数据缺失是 0，
+    // 这时两个值都当 0 处理，别算出负数。
+    var remainInCurrent = Math.max(0, (Number(stats.currentDuration) || 0) - (Number(stats.watchedInCurrent) || 0));
+
+    // 「还要花多久」一律是「剩余内容时长 ÷ 当前倍速」，两行同一个口径：
+    //   本集剩余时长     = 本集剩余内容 ÷ 倍速
+    //   当前合集预计时间 = 整合集剩余内容 ÷ 倍速
     // 不再给「几点看完」那种时刻：时刻会随着暂停、拖动、倍速变化而不断失效，
     // 而「还要花多久」是用户真正关心的量，暂停时也不会骗人。
+    var episodeRemainText = duration.formatDuration(Math.round(remainInCurrent / rate));
     var needText = duration.formatDuration(Math.round(stats.remain / rate));
 
     var count = stats.count;
@@ -55,13 +62,24 @@
        */
       watchedText: watchedText,
       remainText: remainText,
+      /**
+       * 本集剩余：按当前倍速折算后的「实际还要看多久」。
+       * 只在非 1x 时展示 —— 1x 下它等于内容剩余，和「合集剩余时长」那一族重复，
+       * 卡片会退回最简的 3 行。
+       */
+      episodeRemainText: episodeRemainText,
+      showEpisodeRemain: !isFullSpeed,
 
-      /** 按倍速折算后还要花多久 */
+      /** 当前倍速文案，例如「1.5x」；1x 时整行不展示（与常识重复，且下列预计行也一起收起） */
+      rateText: formatRate(rate),
+      showRate: !isFullSpeed,
+
+      /**
+       * 当前合集预计时间 = 剩下的内容按当前倍速播放，实际还要坐在屏幕前多久。
+       * 1x 时它与「合集剩余时长」是同一个数，整行不展示。
+       */
       needText: needText,
-      /** 1x 时「预计还需」和上面的「剩余时长」是同一个数，重复，整行不展示 */
       showNeed: !isFullSpeed,
-      /** 1x 时把倍速写进标签，免得用户以为算错 */
-      needLabel: isFullSpeed ? '预计还需' : '按 ' + formatRate(rate) + ' 预计',
 
       /** 合集顺序按钮：显示当前口径，点一下切换 */
       reversed: !!stats.reversed,

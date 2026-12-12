@@ -91,9 +91,12 @@
         fill: shadow.getElementById('fill'),
         ep: shadow.getElementById('ep'),
         cur: shadow.getElementById('cur'),
+        remEpRow: shadow.getElementById('rem-ep-row'),
+        remEp: shadow.getElementById('rem-ep'),
         rem: shadow.getElementById('rem'),
+        rateRow: shadow.getElementById('rate-row'),
+        rate: shadow.getElementById('rate'),
         needRow: shadow.getElementById('need-row'),
-        needLabel: shadow.getElementById('need-label'),
         need: shadow.getElementById('need'),
         order: shadow.getElementById('order')
       };
@@ -336,11 +339,15 @@
       refs.sub.textContent = vm.summaryText;
       refs.ep.textContent = vm.episodeText;
       refs.cur.textContent = vm.currentText;
+      refs.remEp.textContent = vm.episodeRemainText;
       refs.rem.textContent = vm.remainText;
-      refs.needLabel.textContent = vm.needLabel;
-      refs.need.textContent = vm.needText;
-      // 1x 时这一行与「剩余时长」数值相同，整行收起来，别留一个空行占位
+      refs.rate.textContent = vm.rateText;
+      // 1x 时这三行都没有增量信息（倍速是常识、两行「预计」与内容剩余同值），
+      // 一起收起，卡片退回「当前集数 / 本集进度 / 合集剩余时长」三行
+      refs.remEpRow.style.display = vm.showEpisodeRemain ? '' : 'none';
+      refs.rateRow.style.display = vm.showRate ? '' : 'none';
       refs.needRow.style.display = vm.showNeed ? '' : 'none';
+      refs.need.textContent = vm.needText;
 
       refs.order.textContent = vm.orderText;
       refs.order.classList.toggle('on', !!vm.reversed);

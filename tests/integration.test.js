@@ -66,9 +66,12 @@ async function runPage(options) {
     total: text('total'),
     watched: text('watched'),
     remain: text('rem'),
-    needLabel: text('need-label'),
+    remEp: text('rem-ep'),
+    rate: text('rate'),
     need: text('need'),
-    // 'none' = 这一行被整行收起（1x 倍速时与「剩余时长」重复）
+    // 'none' = 这一行被整行收起（1x 倍速时倍速与两行「预计」都没有增量信息）
+    remEpRowDisplay: sr.getElementById('rem-ep-row').style.display,
+    rateRowDisplay: sr.getElementById('rate-row').style.display,
     needRowDisplay: sr.getElementById('need-row').style.display,
     cardDisplay: sr.getElementById('card').style.display,
     // 默认收起 = 只折叠内容区，标题栏留着
@@ -99,8 +102,12 @@ test('合集页：首集看一半，面板数字正确', async () => {
   // 剩余 1058.75s 按 1.5x 折算 ≈ 706s = 11:46
   assert.equal(result.remain, '17:39');
   assert.equal(result.need, '11:46');
-  assert.equal(result.needLabel, '按 1.5x 预计');
-  // 非 1x 时这一行必须显示
+  // 本集 255s 里已看 191.25s，剩 63.75s ÷ 1.5 ≈ 43s
+  assert.equal(result.remEp, '00:43');
+  assert.equal(result.rate, '1.5x');
+  // 非 1x 时倍速行与两行「预计」都必须显示
+  assert.notEqual(result.remEpRowDisplay, 'none');
+  assert.notEqual(result.rateRowDisplay, 'none');
   assert.notEqual(result.needRowDisplay, 'none');
 });
 
@@ -116,8 +123,11 @@ test('多 P 页：集数与总时长按 pages 计算', async () => {
   assert.equal(result.summary, '已看 01:19 / 共 17:54');
   assert.equal(result.episode, '1 / 8 集');
   assert.equal(result.percent, '7.36');
-  // 1x 倍速下「预计还需」等于「剩余时长」，整行收起
+  // 1x 倍速下倍速行与两行「预计」都没有增量信息，三行一起收起 → 只剩 3 行
+  assert.equal(result.remEpRowDisplay, 'none');
+  assert.equal(result.rateRowDisplay, 'none');
   assert.equal(result.needRowDisplay, 'none');
+  assert.equal(result.remain, '16:35');
 });
 
 test('没有页面状态时，靠 DOM 兜底也能渲染', async () => {

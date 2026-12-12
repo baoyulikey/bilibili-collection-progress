@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "B站合集总进度",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。",
   "minimum_chrome_version": "88",
   "icons": {

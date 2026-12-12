@@ -41,18 +41,41 @@ test('toViewModel：几行明细文案', () => {
   );
 });
 
-test('toViewModel：非 1x 倍速时「预计还需」按倍速折算并在标签上标出倍速', () => {
+test('toViewModel：非 1x 倍速时倍速行与「当前合集预计时间」都按倍速给出', () => {
   const vm = presenter.toViewModel(stats);
+
   // 剩余 1058.75s ÷ 1.5 ≈ 706s = 11:46（而不是 17:39）
   assert.equal(vm.needText, '11:46');
-  assert.equal(vm.needLabel, '按 1.5x 预计');
   assert.equal(vm.showNeed, true);
 
+  // 本集剩余 255 - 191.25 = 63.75s，÷ 1.5 ≈ 43s
+  assert.equal(vm.episodeRemainText, '00:43');
+  assert.equal(vm.showEpisodeRemain, true);
+
+  assert.equal(vm.rateText, '1.5x');
+  assert.equal(vm.showRate, true);
+});
+
+test('toViewModel：1x 时倍速行与两行「预计」一起收起', () => {
   const normal = presenter.toViewModel({ ...stats, rate: 1 });
+
   assert.equal(normal.needText, '17:39');
-  assert.equal(normal.needLabel, '预计还需');
-  // 1x 时「预计还需」与「剩余时长」是同一个数，整行不展示
+  // 1x 时「当前合集预计时间」与「合集剩余时长」是同一个数，整行不展示
   assert.equal(normal.showNeed, false);
+  // 倍速行同样没有信息量
+  assert.equal(normal.showRate, false);
+  assert.equal(normal.rateText, '1x');
+  // 本集剩余在 1x 下等于内容剩余，同理收起
+  assert.equal(normal.showEpisodeRemain, false);
+  assert.equal(normal.episodeRemainText, '01:04');
+});
+
+test('toViewModel：本集剩余不会算成负数（时长缺失 / 进度越界）', () => {
+  const missing = presenter.toViewModel({ ...stats, currentDuration: 0, watchedInCurrent: 0 });
+  assert.equal(missing.episodeRemainText, '00:00');
+
+  const crazy = presenter.toViewModel({ ...stats, currentDuration: 100, watchedInCurrent: 180 });
+  assert.equal(crazy.episodeRemainText, '00:00');
 });
 
 test('toViewModel：倍速异常值不产生 Infinity / NaN', () => {

@@ -80,8 +80,10 @@
     <div class="bar"><div class="fill" id="fill"></div></div>
     <div class="row"><span>当前集数</span><b id="ep">-</b></div>
     <div class="row"><span>本集进度</span><b id="cur">-</b></div>
-    <div class="row"><span>剩余时长</span><b id="rem">-</b></div>
-    <div class="row" id="need-row"><span id="need-label">预计还需</span><b id="need">-</b></div>
+    <div class="row" id="rem-ep-row"><span>本集剩余时长</span><b id="rem-ep">-</b></div>
+    <div class="row"><span>合集剩余时长</span><b id="rem">-</b></div>
+    <div class="row" id="rate-row"><span>当前倍速</span><b id="rate">-</b></div>
+    <div class="row" id="need-row"><span>当前合集预计时间</span><b id="need">-</b></div>
     <div class="ft">
       <span>按住标题可拖动</span>
       <button class="order" id="order" title="合集列表是倒序排列时，点这里切换">正序</button>
