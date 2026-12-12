@@ -46,6 +46,7 @@
 .fill{height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#00aeec,#0088ff);transition:width .35s ease}
 .row{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:#61666d;padding:1.5px 0}
 .row b{color:#18191c;font-weight:600;font-variant-numeric:tabular-nums}
+.row.predict b{color:var(--blue)}
 .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}
 .order{flex:none;border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;
   font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}
@@ -57,6 +58,7 @@
 .card.dark .pct em,.card.dark .sub,.card.dark .ft{color:#8b9098}
 .card.dark .bar{background:#31353b}
 .card.dark .row{color:#9aa0a8}
+.card.dark .row.predict b{color:#5ec8f5}
 .card.dark .hdpct{color:#5ec8f5}
 .card.dark .mini{color:#8b9098}
 .card.dark .mini:hover{background:#2b2f34;color:#e6e8eb}
@@ -80,10 +82,11 @@
     <div class="bar"><div class="fill" id="fill"></div></div>
     <div class="row"><span>当前集数</span><b id="ep">-</b></div>
     <div class="row"><span>本集进度</span><b id="cur">-</b></div>
-    <div class="row" id="rem-ep-row"><span>本集剩余时长</span><b id="rem-ep">-</b></div>
+    <div class="row"><span>本集剩余时长</span><b id="rem-ep">-</b></div>
     <div class="row"><span>合集剩余时长</span><b id="rem">-</b></div>
-    <div class="row" id="rate-row"><span>当前倍速</span><b id="rate">-</b></div>
-    <div class="row" id="need-row"><span>当前合集预计时间</span><b id="need">-</b></div>
+    <div class="row"><span>当前倍速</span><b id="rate">-</b></div>
+    <div class="row predict" id="ep-predict-row"><span id="ep-predict-label">本集按 1.5x 预计</span><b id="ep-predict">-</b></div>
+    <div class="row predict" id="col-predict-row"><span id="col-predict-label">合集按 1.5x 预计</span><b id="col-predict">-</b></div>
     <div class="ft">
       <span>按住标题可拖动</span>
       <button class="order" id="order" title="合集列表是倒序排列时，点这里切换">正序</button>

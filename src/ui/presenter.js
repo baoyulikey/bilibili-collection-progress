@@ -3,6 +3,11 @@
  *
  * 单独抽出来的好处：文案格式（要不要两位小数、倍速怎么标、收起时标题显示什么）
  * 可以脱离 DOM 做单元测试，改样式也不会动到计算逻辑。
+ *
+ * 明细区一共 7 行，分两组，口径别混：
+ *   内容口径（一直在）  当前集数 / 本集进度 / 本集剩余时长 / 合集剩余时长 / 当前倍速
+ *   折算口径（非 1x 才有）本集按 1.5x 预计 / 合集按 1.5x 预计
+ * 前一组回答「还剩多少内容」，后一组回答「按现在这个倍速，我还要坐多久」。
  */
 (function (BCP) {
   'use strict';
@@ -10,13 +15,16 @@
   var clamp = BCP.util.clamp;
   var duration = BCP.duration;
 
-  /** 倍速下限，避免 0 或异常值把「还需」算成无穷大 */
+  /** 倍速下限，避免 0 或异常值把「预计」算成无穷大 */
   var MIN_RATE = 0.25;
 
-  /** 倍速文案：「1.5x」，整数倍速不显示多余小数 */
+  /**
+   * 倍速文案：「1.5x」「1.0x」。
+   * 整数倍速补一位小数（1 → 1.0x），这样「当前倍速」这一行能一眼看出是不是正常倍速。
+   */
   function formatRate(rate) {
-    var r = Math.max(Number(rate) || 1, MIN_RATE);
-    return (Math.round(r * 100) / 100) + 'x';
+    var r = Math.round(Math.max(Number(rate) || 1, MIN_RATE) * 100) / 100;
+    return (r % 1 === 0 ? r.toFixed(1) : String(r)) + 'x';
   }
 
   /**
@@ -25,6 +33,7 @@
   function toViewModel(stats) {
     var rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
     var isFullSpeed = Math.abs(rate - 1) <= 0.01;
+    var rateText = formatRate(rate);
 
     var percentText = duration.formatPercent(stats.percent);
     var totalText = duration.formatDuration(stats.total);
@@ -35,13 +44,10 @@
     // 这时两个值都当 0 处理，别算出负数。
     var remainInCurrent = Math.max(0, (Number(stats.currentDuration) || 0) - (Number(stats.watchedInCurrent) || 0));
 
-    // 「还要花多久」一律是「剩余内容时长 ÷ 当前倍速」，两行同一个口径：
-    //   本集剩余时长     = 本集剩余内容 ÷ 倍速
-    //   当前合集预计时间 = 整合集剩余内容 ÷ 倍速
-    // 不再给「几点看完」那种时刻：时刻会随着暂停、拖动、倍速变化而不断失效，
-    // 而「还要花多久」是用户真正关心的量，暂停时也不会骗人。
-    var episodeRemainText = duration.formatDuration(Math.round(remainInCurrent / rate));
-    var needText = duration.formatDuration(Math.round(stats.remain / rate));
+    // 折算口径 = 剩余内容 ÷ 当前倍速，也就是「你实际还要坐在屏幕前多久」。
+    // 不给「几点看完」那种时刻：时刻会随着暂停、拖动、倍速变化而立刻失效。
+    var episodePredictText = duration.formatDuration(Math.round(remainInCurrent / rate));
+    var collectionPredictText = duration.formatDuration(Math.round(stats.remain / rate));
 
     var count = stats.count;
 
@@ -61,25 +67,24 @@
        * 不再各自单独成行 —— 进度条上方已经显示过一次，下面重复列会显得啰嗦。
        */
       watchedText: watchedText,
+
+      /** 内容口径：本集还剩多少内容（不折算，倍数由下面的「当前倍速」另行给出） */
+      episodeRemainText: duration.formatDuration(remainInCurrent),
+      /** 内容口径：整个合集还剩多少内容 */
       remainText: remainText,
-      /**
-       * 本集剩余：按当前倍速折算后的「实际还要看多久」。
-       * 只在非 1x 时展示 —— 1x 下它等于内容剩余，和「合集剩余时长」那一族重复，
-       * 卡片会退回最简的 3 行。
-       */
-      episodeRemainText: episodeRemainText,
-      showEpisodeRemain: !isFullSpeed,
 
-      /** 当前倍速文案，例如「1.5x」；1x 时整行不展示（与常识重复，且下列预计行也一起收起） */
-      rateText: formatRate(rate),
-      showRate: !isFullSpeed,
+      /** 当前倍速，**任何情况都显示** —— 连 1x 也写出来，用户才能确认自己是不是正常倍速 */
+      rateText: rateText,
 
       /**
-       * 当前合集预计时间 = 剩下的内容按当前倍速播放，实际还要坐在屏幕前多久。
-       * 1x 时它与「合集剩余时长」是同一个数，整行不展示。
+       * 折算口径：按当前倍速实际还要多久。只有非 1x 才有增量信息
+       * （1x 下两个数与「本集剩余时长 / 合集剩余时长」完全相同），所以整组两行一起收起。
        */
-      needText: needText,
-      showNeed: !isFullSpeed,
+      episodePredictText: episodePredictText,
+      collectionPredictText: collectionPredictText,
+      episodePredictLabel: '本集按 ' + rateText + ' 预计',
+      collectionPredictLabel: '合集按 ' + rateText + ' 预计',
+      showPredict: !isFullSpeed,
 
       /** 合集顺序按钮：显示当前口径，点一下切换 */
       reversed: !!stats.reversed,

@@ -68,11 +68,13 @@ async function runPage(options) {
     remain: text('rem'),
     remEp: text('rem-ep'),
     rate: text('rate'),
-    need: text('need'),
-    // 'none' = 这一行被整行收起（1x 倍速时倍速与两行「预计」都没有增量信息）
-    remEpRowDisplay: sr.getElementById('rem-ep-row').style.display,
-    rateRowDisplay: sr.getElementById('rate-row').style.display,
-    needRowDisplay: sr.getElementById('need-row').style.display,
+    epPredictLabel: text('ep-predict-label'),
+    epPredict: text('ep-predict'),
+    colPredictLabel: text('col-predict-label'),
+    colPredict: text('col-predict'),
+    // 'none' = 这一行被整行收起（1x 时这两行与内容剩余完全同值）
+    epPredictRowDisplay: sr.getElementById('ep-predict-row').style.display,
+    colPredictRowDisplay: sr.getElementById('col-predict-row').style.display,
     cardDisplay: sr.getElementById('card').style.display,
     // 默认收起 = 只折叠内容区，标题栏留着
     bodyDisplay: sr.getElementById('bd').style.display,
@@ -101,14 +103,17 @@ test('合集页：首集看一半，面板数字正确', async () => {
   assert.equal(result.current, '03:11 / 04:15');
   // 剩余 1058.75s 按 1.5x 折算 ≈ 706s = 11:46
   assert.equal(result.remain, '17:39');
-  assert.equal(result.need, '11:46');
-  // 本集 255s 里已看 191.25s，剩 63.75s ÷ 1.5 ≈ 43s
-  assert.equal(result.remEp, '00:43');
+  // 内容口径：本集 255s 里已看 191.25s，还剩 63.75s
+  assert.equal(result.remEp, '01:04');
+  // 折算口径：63.75s ÷ 1.5 ≈ 43s
+  assert.equal(result.epPredict, '00:43');
+  assert.equal(result.colPredict, '11:46');
+  assert.equal(result.epPredictLabel, '本集按 1.5x 预计');
+  assert.equal(result.colPredictLabel, '合集按 1.5x 预计');
   assert.equal(result.rate, '1.5x');
-  // 非 1x 时倍速行与两行「预计」都必须显示
-  assert.notEqual(result.remEpRowDisplay, 'none');
-  assert.notEqual(result.rateRowDisplay, 'none');
-  assert.notEqual(result.needRowDisplay, 'none');
+  // 非 1x 时两行「预计」都必须显示
+  assert.notEqual(result.epPredictRowDisplay, 'none');
+  assert.notEqual(result.colPredictRowDisplay, 'none');
 });
 
 test('多 P 页：集数与总时长按 pages 计算', async () => {
@@ -123,10 +128,13 @@ test('多 P 页：集数与总时长按 pages 计算', async () => {
   assert.equal(result.summary, '已看 01:19 / 共 17:54');
   assert.equal(result.episode, '1 / 8 集');
   assert.equal(result.percent, '7.36');
-  // 1x 倍速下倍速行与两行「预计」都没有增量信息，三行一起收起 → 只剩 3 行
-  assert.equal(result.remEpRowDisplay, 'none');
-  assert.equal(result.rateRowDisplay, 'none');
-  assert.equal(result.needRowDisplay, 'none');
+  // 1x 倍速下两行「预计」与内容剩余完全同值，两行一起收起
+  assert.equal(result.epPredictRowDisplay, 'none');
+  assert.equal(result.colPredictRowDisplay, 'none');
+  // 但倍速行永远显示，1x 写成 1.0x
+  assert.equal(result.rate, '1.0x');
+  // 内容口径的四行照常
+  assert.equal(result.remEp, '00:26');
   assert.equal(result.remain, '16:35');
 });
 
@@ -456,4 +464,45 @@ test('拖动松手后位置归用户：不会被避让扔到角落，后续 tick
   assert.equal(host.style.top, '288px');
 
   dom.window.close();
+});
+
+/**
+ * 明细区行数：1x 是 5 行（当前集数 / 本集进度 / 本集剩余 / 合集剩余 / 当前倍速），
+ * 非 1x 再加两行「按 x 预计」共 7 行。
+ *
+ * 这条是为了防一类低级但很丑的错：改 CARD_HTML 时把「当前集数 / 本集进度」写了两遍，
+ * 界面会冒出两套同名行、第二套还全是 '-'（重复 id 时 getElementById 只更新第一个）。
+ */
+test('明细区行数：1x 5 行，非 1x 7 行，且没有重复标签', async () => {
+  const visibleRows = (sr) => Array.from(sr.querySelectorAll('.bd > .row'))
+    .filter((node) => node.style.display !== 'none');
+
+  const normal = await bootDom({
+    mode: 'season',
+    currentIndex: 0,
+    durations: SEASON_DURATIONS,
+    video: { duration: 255, currentTime: 0, playbackRate: 1 }
+  }, 900);
+  const normalRows = visibleRows(normal.sr);
+  assert.equal(normalRows.length, 5, '1x 应显示 5 行');
+  assert.deepEqual(
+    normalRows.map((row) => row.querySelector('span').textContent),
+    ['当前集数', '本集进度', '本集剩余时长', '合集剩余时长', '当前倍速']
+  );
+  normal.dom.window.close();
+
+  const fast = await bootDom({
+    mode: 'season',
+    currentIndex: 0,
+    durations: SEASON_DURATIONS,
+    video: { duration: 255, currentTime: 0, playbackRate: 1.5 }
+  }, 900);
+  const fastRows = visibleRows(fast.sr);
+  assert.equal(fastRows.length, 7, '1.5x 应显示 7 行');
+  assert.deepEqual(
+    fastRows.map((row) => row.querySelector('span').textContent),
+    ['当前集数', '本集进度', '本集剩余时长', '合集剩余时长', '当前倍速',
+      '本集按 1.5x 预计', '合集按 1.5x 预计']
+  );
+  fast.dom.window.close();
 });

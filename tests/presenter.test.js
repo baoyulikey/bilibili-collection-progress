@@ -41,38 +41,49 @@ test('toViewModel：几行明细文案', () => {
   );
 });
 
-test('toViewModel：非 1x 倍速时倍速行与「当前合集预计时间」都按倍速给出', () => {
+test('toViewModel：本集剩余是内容口径，不折算', () => {
   const vm = presenter.toViewModel(stats);
+  // 255 - 191.25 = 63.75s，1.5x 下也应该显示 01:04，而不是折算后的 00:43
+  assert.equal(vm.episodeRemainText, '01:04');
 
-  // 剩余 1058.75s ÷ 1.5 ≈ 706s = 11:46（而不是 17:39）
-  assert.equal(vm.needText, '11:46');
-  assert.equal(vm.showNeed, true);
-
-  // 本集剩余 255 - 191.25 = 63.75s，÷ 1.5 ≈ 43s
-  assert.equal(vm.episodeRemainText, '00:43');
-  assert.equal(vm.showEpisodeRemain, true);
-
-  assert.equal(vm.rateText, '1.5x');
-  assert.equal(vm.showRate, true);
+  const normal = presenter.toViewModel({ ...stats, rate: 1 });
+  assert.equal(normal.episodeRemainText, '01:04', '1x 时与内容剩余相同');
 });
 
-test('toViewModel：1x 时倍速行与两行「预计」一起收起', () => {
+test('toViewModel：非 1x 时两行「按 x 预计」按倍速折算', () => {
+  const vm = presenter.toViewModel(stats);
+
+  // 本集 63.75s ÷ 1.5 ≈ 43s
+  assert.equal(vm.episodePredictText, '00:43');
+  // 合集 1058.75s ÷ 1.5 ≈ 706s = 11:46
+  assert.equal(vm.collectionPredictText, '11:46');
+
+  assert.equal(vm.episodePredictLabel, '本集按 1.5x 预计');
+  assert.equal(vm.collectionPredictLabel, '合集按 1.5x 预计');
+  assert.equal(vm.showPredict, true);
+});
+
+test('toViewModel：倍速行任何情况都显示，1x 写成 1.0x', () => {
+  assert.equal(presenter.toViewModel(stats).rateText, '1.5x');
+  assert.equal(presenter.toViewModel({ ...stats, rate: 1 }).rateText, '1.0x');
+  assert.equal(presenter.toViewModel({ ...stats, rate: 2 }).rateText, '2.0x');
+  assert.equal(presenter.toViewModel({ ...stats, rate: 1.25 }).rateText, '1.25x');
+});
+
+test('toViewModel：1x 时两行「预计」收起，但倍速行保留', () => {
   const normal = presenter.toViewModel({ ...stats, rate: 1 });
 
-  assert.equal(normal.needText, '17:39');
-  // 1x 时「当前合集预计时间」与「合集剩余时长」是同一个数，整行不展示
-  assert.equal(normal.showNeed, false);
-  // 倍速行同样没有信息量
-  assert.equal(normal.showRate, false);
-  assert.equal(normal.rateText, '1x');
-  // 本集剩余在 1x 下等于内容剩余，同理收起
-  assert.equal(normal.showEpisodeRemain, false);
-  assert.equal(normal.episodeRemainText, '01:04');
+  assert.equal(normal.showPredict, false);
+  // 数值仍然算得出来（方便排查），只是界面不展示
+  assert.equal(normal.episodePredictText, '01:04');
+  assert.equal(normal.collectionPredictText, '17:39');
+  assert.equal(normal.rateText, '1.0x');
 });
 
 test('toViewModel：本集剩余不会算成负数（时长缺失 / 进度越界）', () => {
   const missing = presenter.toViewModel({ ...stats, currentDuration: 0, watchedInCurrent: 0 });
   assert.equal(missing.episodeRemainText, '00:00');
+  assert.equal(missing.episodePredictText, '00:00');
 
   const crazy = presenter.toViewModel({ ...stats, currentDuration: 100, watchedInCurrent: 180 });
   assert.equal(crazy.episodeRemainText, '00:00');
@@ -81,7 +92,8 @@ test('toViewModel：本集剩余不会算成负数（时长缺失 / 进度越界
 test('toViewModel：倍速异常值不产生 Infinity / NaN', () => {
   [0, -2, NaN, undefined].forEach((rate) => {
     const vm = presenter.toViewModel({ ...stats, rate });
-    assert.match(vm.needText, /^\d{1,2}:\d{2}(:\d{2})?$/, `rate=${rate} => ${vm.needText}`);
+    assert.match(vm.collectionPredictText, /^\d{1,2}:\d{2}(:\d{2})?$/, `rate=${rate} => ${vm.collectionPredictText}`);
+    assert.match(vm.rateText, /^\d+(\.\d+)?x$/, `rate=${rate} => ${vm.rateText}`);
   });
 });
 
@@ -92,6 +104,7 @@ test('toViewModel：进度为 0 时也能正常出文案', () => {
   assert.equal(vm.percentText, '0.0%');
   assert.equal(vm.summaryText, '已看 00:00 / 共 10:00');
   assert.equal(vm.episodeText, '1 / 6 集');
+  assert.equal(vm.episodeRemainText, '01:40');
 });
 
 test('toViewModel：越界百分比被夹到 0~100', () => {

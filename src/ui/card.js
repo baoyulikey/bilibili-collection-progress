@@ -91,13 +91,15 @@
         fill: shadow.getElementById('fill'),
         ep: shadow.getElementById('ep'),
         cur: shadow.getElementById('cur'),
-        remEpRow: shadow.getElementById('rem-ep-row'),
         remEp: shadow.getElementById('rem-ep'),
         rem: shadow.getElementById('rem'),
-        rateRow: shadow.getElementById('rate-row'),
         rate: shadow.getElementById('rate'),
-        needRow: shadow.getElementById('need-row'),
-        need: shadow.getElementById('need'),
+        epPredictRow: shadow.getElementById('ep-predict-row'),
+        epPredictLabel: shadow.getElementById('ep-predict-label'),
+        epPredict: shadow.getElementById('ep-predict'),
+        colPredictRow: shadow.getElementById('col-predict-row'),
+        colPredictLabel: shadow.getElementById('col-predict-label'),
+        colPredict: shadow.getElementById('col-predict'),
         order: shadow.getElementById('order')
       };
 
@@ -341,13 +343,15 @@
       refs.cur.textContent = vm.currentText;
       refs.remEp.textContent = vm.episodeRemainText;
       refs.rem.textContent = vm.remainText;
+
+      // 当前倍速永远显示（连 1.0x 也写出来），下面两行「按 1.5x 预计」只在非 1x 时才有意义
       refs.rate.textContent = vm.rateText;
-      // 1x 时这三行都没有增量信息（倍速是常识、两行「预计」与内容剩余同值），
-      // 一起收起，卡片退回「当前集数 / 本集进度 / 合集剩余时长」三行
-      refs.remEpRow.style.display = vm.showEpisodeRemain ? '' : 'none';
-      refs.rateRow.style.display = vm.showRate ? '' : 'none';
-      refs.needRow.style.display = vm.showNeed ? '' : 'none';
-      refs.need.textContent = vm.needText;
+      refs.epPredictLabel.textContent = vm.episodePredictLabel;
+      refs.epPredict.textContent = vm.episodePredictText;
+      refs.colPredictLabel.textContent = vm.collectionPredictLabel;
+      refs.colPredict.textContent = vm.collectionPredictText;
+      refs.epPredictRow.style.display = vm.showPredict ? '' : 'none';
+      refs.colPredictRow.style.display = vm.showPredict ? '' : 'none';
 
       refs.order.textContent = vm.orderText;
       refs.order.classList.toggle('on', !!vm.reversed);
