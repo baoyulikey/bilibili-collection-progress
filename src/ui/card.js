@@ -101,7 +101,8 @@
         colPredictRow: shadow.getElementById('col-predict-row'),
         colPredictLabel: shadow.getElementById('col-predict-label'),
         colPredict: shadow.getElementById('col-predict'),
-        order: shadow.getElementById('order')
+        order: shadow.getElementById('order'),
+        orderText: shadow.getElementById('order-text')
       };
 
       // 收起 / 展开：点一下切换。按钮上不挂拖动（见 bindDrag），所以这里一定点得动。
@@ -357,8 +358,10 @@
       refs.epPredictRow.style.display = vm.showPredict ? '' : 'none';
       refs.colPredictRow.style.display = vm.showPredict ? '' : 'none';
 
-      refs.order.textContent = vm.orderText;
+      // 只改按钮里的文字，别整块覆盖 —— 左边那个双向箭头图标要留着
+      if (refs.orderText) refs.orderText.textContent = vm.orderText;
       refs.order.classList.toggle('on', !!vm.reversed);
+      refs.order.setAttribute('title', '当前按' + vm.orderText + '排列，点一下切换');
 
       // 收起状态下看不到内容区，百分比就靠标题栏这一枚小字跟着走
       if (refs.hdPct) refs.hdPct.textContent = vm.percentText;

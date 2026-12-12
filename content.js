@@ -1,7 +1,7 @@
 /*!
  * B站合集总进度 —— Chrome / Edge 扩展
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 1.9.1
+ * 版本 1.9.2
  *
  * 本文件由 scripts/build.js 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -958,8 +958,12 @@
      1x 时倍速行不带这个类，回到常规黑色 —— 那时它没有折算可言。 */  
   .row.predict b{color:var(--blue)}  
   .ft{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#c9ced6}  
-  .order{flex:none;border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;  
+  /* 正序 / 倒序：左侧配一个双向箭头，别让用户以为它只是个状态标签。  
+     图标用 currentColor 描边，hover / on 状态下自动跟着变蓝，不用单独写配色。 */  
+  .order{flex:none;display:inline-flex;align-items:center;gap:4px;  
+    border:1px solid #e5e7eb;background:transparent;color:#9499a0;font-family:inherit;  
     font-size:10.5px;line-height:1;padding:3px 7px;border-radius:6px;cursor:pointer;pointer-events:auto}  
+  .order .ico{width:13px;height:13px;flex:none;display:block}  
   .order:hover{border-color:#00aeec;color:#00aeec}  
   .order.on{border-color:#00aeec;color:#00aeec;background:rgba(0,174,236,.08)}  
   .card.dark{background:#1e2023;border-color:#2f3339;color:#e6e8eb;box-shadow:0 8px 28px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}  
@@ -999,7 +1003,7 @@
       <div class="row predict" id="col-predict-row"><span id="col-predict-label">合集剩余按 1.5x 预计</span><b id="col-predict">-</b></div>  
       <div class="ft">  
         <span>按住标题可拖动</span>  
-        <button class="order" id="order" title="合集列表是倒序排列时，点这里切换">正序</button>  
+        <button class="order" id="order" title="合集列表是倒序排列时，点这里切换"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 13.4V3.2M2.9 4.9l1.7-1.7 1.7 1.7"/><path d="M11.4 2.6v10.2M9.7 11.1l1.7 1.7 1.7-1.7"/></svg><span id="order-text">正序</span></button>  
       </div>  
     </div>  
   </div>  
@@ -1216,7 +1220,8 @@
           colPredictRow: shadow.getElementById('col-predict-row'),  
           colPredictLabel: shadow.getElementById('col-predict-label'),  
           colPredict: shadow.getElementById('col-predict'),  
-          order: shadow.getElementById('order')  
+          order: shadow.getElementById('order'),  
+          orderText: shadow.getElementById('order-text')  
         };  
     
         // 收起 / 展开：点一下切换。按钮上不挂拖动（见 bindDrag），所以这里一定点得动。  
@@ -1472,8 +1477,10 @@
         refs.epPredictRow.style.display = vm.showPredict ? '' : 'none';  
         refs.colPredictRow.style.display = vm.showPredict ? '' : 'none';  
     
-        refs.order.textContent = vm.orderText;  
+        // 只改按钮里的文字，别整块覆盖 —— 左边那个双向箭头图标要留着  
+        if (refs.orderText) refs.orderText.textContent = vm.orderText;  
         refs.order.classList.toggle('on', !!vm.reversed);  
+        refs.order.setAttribute('title', '当前按' + vm.orderText + '排列，点一下切换');  
     
         // 收起状态下看不到内容区，百分比就靠标题栏这一枚小字跟着走  
         if (refs.hdPct) refs.hdPct.textContent = vm.percentText;  

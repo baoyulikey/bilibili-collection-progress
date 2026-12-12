@@ -326,12 +326,20 @@ test('倒序合集：点按钮切换后集数与百分比按时间顺序重算',
   const order = sr.getElementById('order');
   const ep = sr.getElementById('ep');
 
+  // 按钮左侧有个双向箭头图标，提示「这里可以切换」。
+  // 这条专门防一类静默回归：paint 里若写成 order.textContent = ...，图标会被整块抹掉，
+  // 而 textContent 断言照样通过（文字还在，只是图标没了）。
+  assert.ok(order.querySelector('svg.ico'), '顺序按钮左侧必须有可切换的图标');
+  assert.equal(sr.getElementById('order-text').textContent, '正序');
+
   assert.equal(order.textContent, '正序');
   assert.equal(ep.textContent, '1 / 6 集');
   assert.equal(sr.getElementById('pct').textContent, '0.0');
 
   order.click();                                // → 倒序
   assert.equal(order.textContent, '倒序');
+  assert.equal(sr.getElementById('order-text').textContent, '倒序');
+  assert.ok(order.querySelector('svg.ico'), '切换后图标不能消失');
   // 数组第一集在倒序合集里是最后一集；前面 5 集共 995s
   assert.equal(ep.textContent, '6 / 6 集');
   assert.equal(sr.getElementById('pct').textContent, '79.6');
