@@ -191,7 +191,10 @@ function parseStateText(source: string | null | undefined): RawState {
 }
 
 /** 合集 / 多 P 的 episodes 摊平成统一数组 */
-function readSeason(video: Rec, fallbackKey: string): { episodes: ProgressModel['episodes']; key: string } | null {
+function readSeason(
+  video: Rec,
+  fallbackKey: string
+): { episodes: ProgressModel['episodes']; key: string; title: string } | null {
   const season = rec(video[FIELD.season]);
   const sections = list(season?.[FIELD.sections]);
   if (!season || !sections.length) return null;
@@ -216,11 +219,19 @@ function readSeason(video: Rec, fallbackKey: string): { episodes: ProgressModel[
   }
 
   if (episodes.length < LIMITS.minEpisodes) return null;
-  return { episodes, key: `season:${String(season.id || video.bvid || fallbackKey)}` };
+  return {
+    episodes,
+    key: `season:${String(season.id || video.bvid || fallbackKey)}`,
+    // 合集标题是用户认得的名字；实在没有就看第一个分区名（B 站有些合集只有一个「正片」）
+    title: (text(season.title) || text(rec(sections[0])?.title)).trim()
+  };
 }
 
 /** 多 P 视频：pages 里每一项就是一集 */
-function readPages(video: Rec, fallbackKey: string): { episodes: ProgressModel['episodes']; key: string } | null {
+function readPages(
+  video: Record<string, unknown>,
+  fallbackKey: string
+): { episodes: ProgressModel['episodes']; key: string; title: string } | null {
   const pages = list(video[FIELD.pages]);
   if (pages.length < LIMITS.minEpisodes) return null;
 
@@ -233,7 +244,13 @@ function readPages(video: Rec, fallbackKey: string): { episodes: ProgressModel['
     };
   });
 
-  return { episodes, key: `pages:${String(video.bvid || fallbackKey)}` };
+  // 多 P 视频本身就是用户说的「那一栏」，标题用视频标题；没有就退到第 1P 的分 P 名
+  const firstPart = rec(pages[0])?.['part'];
+  return {
+    episodes,
+    key: `pages:${String(video.bvid || fallbackKey)}`,
+    title: (text(video.title) || text(firstPart)).trim()
+  };
 }
 
 /* ================================================================== *
@@ -283,8 +300,53 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
   const win = (): Window => overrides.win || window;
   const loc = (): Location => overrides.loc || location;
 
-  /** 扫一遍页面脚本，找第一个能解析且带视频数据的状态对象 */
+  /** 当前地址栏里的 BV 号（不是视频页就没有） */
+  function currentBvid(): string {
+    try {
+      const matched = loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
+      return matched ? matched[1] ?? '' : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * 状态对象是不是当前地址栏这条视频的。
+   *
+   * B 站是 SPA：点合集 / 选集里的别的视频只改地址栏和页面内容，`window.__INITIAL_STATE__`
+   * 仍是第一次打开页面时那份。不校验就会一直拿着上一个视频的标题和分 P 画卡片。
+   */
+  function matchesPath(root: Rec): boolean {
+    const expected = currentBvid();
+    if (!expected) return true;
+
+    const video = rec(root[FIELD.root]);
+    const bvid = text(root.bvid) || text(video?.bvid);
+    return !bvid || bvid === expected;
+  }
+
+  /**
+   * 找页面的状态对象。两条路：
+   *   1. window.__INITIAL_STATE__ —— 页面自己挂的全局对象（油猴 @grant none 在页面世界，读得到；
+   *      扩展的隔离世界读不到，拿到 undefined 就往下走）；
+   *   2. 扫 <script> 文本 —— 仅当内联脚本还在时有效。
+   *
+   * 为什么要先看全局：B 站在部分页面（如 BV1Zn4y1X7AZ，一个 4MB 的大页面）会在启动后
+   * 把那段巨大的 `window.__INITIAL_STATE__=...` 脚本从 DOM 里删掉，只留一个很小的引用脚本。
+   * 等我们注入时脚本已经没了，只能靠全局对象；再拿不到才走 DOM 兜底。
+   *
+   * 但全局对象只属于首次加载的那条视频：SPA 切到别的视频后它不会更新，
+   * 所以读到后还要核对 bvid，对不上就当作没有，让上层用当前 DOM。
+   */
   function readState(): RawState {
+    try {
+      const live = (win() as unknown as { __INITIAL_STATE__?: unknown }).__INITIAL_STATE__;
+      const fromWindow = rec(live);
+      if (fromWindow && fromWindow[FIELD.root] && matchesPath(fromWindow)) return fromWindow;
+    } catch {
+      /* 读不到全局就当没有 */
+    }
+
     try {
       const scripts = doc().getElementsByTagName('script');
       for (const script of Array.from(scripts)) {
@@ -292,7 +354,7 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
         if (!source || source.indexOf(STATE_KEY) < 0) continue;
 
         const state = parseStateText(source);
-        if (state && state[FIELD.root]) return state;
+        if (state && state[FIELD.root] && matchesPath(state)) return state;
       }
     } catch {
       /* 页面结构异常：当作没有状态，交给 DOM 兜底 */
@@ -312,11 +374,18 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
     try {
       const root = rec(state);
       if (!root || !root[FIELD.root]) return null;
+      if (!matchesPath(root)) return null;
 
       const video = rec(root[FIELD.root]);
       if (!video) return null;
 
-      const parsed = readSeason(video, loc().pathname) || readPages(video, loc().pathname);
+      // 优先级：视频自己的分 P 优先，其次才是它所在的外层合集。
+      //
+      // 真实案例：BV1Zn4y1X7AZ 是 25 P 的 Docker 课，同时又被 UP 主挂进 46 集的
+      // 「AI应用&智能体」大合集里。看这门课的人要的是「这门课 25 讲看到哪」，
+      // 而不是 46 个不同课程合计 1000 多小时的进度 —— 后者既算不对也毫无意义。
+      // 单 P 视频（pages 只有 1 项）readPages 直接返回 null，自然落回合集分支。
+      const parsed = readPages(video, loc().pathname) || readSeason(video, loc().pathname);
       if (!parsed) return null;
 
       const { episodes } = parsed;
@@ -329,10 +398,16 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
         index = episodes.findIndex((ep) => ep.cid > 0 && ep.cid === currentCid);
       }
 
-      // 多 P 用 ?p= 或 state.p 兜底
-      if (index < 0 && parsed.key.indexOf('pages:') === 0) {
-        const pNum = toNumber(readQueryParam('p')) || toNumber(root.p) || 1;
-        index = clamp(pNum - 1, 0, episodes.length - 1);
+      // 多 P：地址栏的 ?p= 永远是最新的（SPA 切 P 时全局状态还是旧的），优先用它；
+      // 没有 ?p= 再退回 cid 精确匹配 / state.p 兜底。
+      if (parsed.key.indexOf('pages:') === 0) {
+        const pQuery = toNumber(readQueryParam('p'));
+        if (pQuery > 0) {
+          index = clamp(pQuery - 1, 0, episodes.length - 1);
+        } else if (index < 0) {
+          const pNum = toNumber(root.p) || 1;
+          index = clamp(pNum - 1, 0, episodes.length - 1);
+        }
       }
       if (index < 0 || index >= episodes.length) return null;
 
@@ -340,14 +415,75 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
       const withDuration = episodes.filter((ep) => ep.duration > 0).length;
       if (withDuration < episodes.length * LIMITS.durationCoverage) return null;
 
-      return { episodes, currentIndex: index, key: parsed.key, source: 'state' };
+      return { episodes, currentIndex: index, title: parsed.title, key: parsed.key, source: 'state' };
     } catch {
       return null;
     }
   }
 
+  /**
+   * 多 P 视频挂在 UP 合集里时，合集面板里「当前视频」那一项会展开它自己的分 P 子列表：
+   *
+   *   .video-pod__item[data-key="BV1Zn4y1X7AZ"]   ← 当前视频（data-key = 当前 bvid）
+   *     .page-item.sub                              ← 25 个分 P，当前那个带 active
+   *       .title-txt / .stat-item.duration
+   *
+   * 这才是「这门课看到第几讲」，比外层合集（46 个不同课程）有意义。
+   * 读不到当前视频的项、或它没有分 P（只有 1 项）就返回 null，交回外层合集逻辑。
+   */
+  /** 从选集条目的「头」读这条视频的标题（分 P 子项是 .page-item.sub，不属于头部） */
+  function readItemTitle(item: Element): string {
+    const head = item.querySelector('.simple-base-item:not(.page-item)') ||
+      item.querySelector('.simple-base-item') || item;
+    const titleEl = head.querySelector('.name, .title, .title-txt, [class*="name"], [class*="title"]');
+    const raw = (titleEl ? titleEl.textContent : head.textContent) || '';
+    return raw.replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxTitleLength);
+  }
+
+  /** 合集头部的标题：优先 .title 节点，没有就把头部文本里的「（22/46）」计数去掉 */
+  function readHeaderTitle(headerSelector: string): string {
+    const header = doc().querySelector(headerSelector);
+    if (!header) return '';
+    const titleEl = header.querySelector('.title, [class*="title"]');
+    const raw = (titleEl ? titleEl.textContent : header.textContent) || '';
+    return raw.replace(/[（(]\s*\d+\s*\/\s*\d+\s*[)）]/g, '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxTitleLength);
+  }
+
+  function readPagesFromDom(): ProgressModel | null {
+    const bvid = (loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/) || [])[1];
+    if (!bvid) return null;
+
+    const item = doc().querySelector(`.video-pod__item[data-key="${bvid}"]`);
+    if (!item) return null;
+
+    const nodes = Array.from(item.querySelectorAll('.page-item.sub'));
+    if (nodes.length < LIMITS.minEpisodes) return null;
+
+    const episodes: ProgressModel['episodes'] = nodes.map((el) => {
+      const titleEl = el.querySelector('.title-txt');
+      const title = (titleEl ? titleEl.textContent : el.textContent || '').replace(/\s+/g, ' ').trim();
+      return { cid: 0, duration: readEpisodeDuration(el), title: title.slice(0, LIMITS.maxTitleLength) };
+    });
+    if (!episodes.some((ep) => ep.duration > 0)) return null;
+
+    let index = nodes.findIndex((el) => /(^|\s)active(\s|$)/.test(el.getAttribute('class') || ''));
+    if (index < 0) index = clamp(toNumber(readQueryParam('p')) - 1, 0, episodes.length - 1);
+
+    return {
+      episodes,
+      currentIndex: index,
+      title: readItemTitle(item),
+      key: `dom:pages:${bvid}`,
+      source: 'dom'
+    };
+  }
+
   function fromDom(): ProgressModel | null {
     try {
+      // 视频自己的分 P 优先（与 fromState 的优先级一致），没有再看外层合集列表
+      const pages = readPagesFromDom();
+      if (pages) return pages;
+
       for (const group of DOM_GROUPS) {
         const els = Array.from(doc().querySelectorAll(group.items))
           .filter((el) => el.children.length > 0);
@@ -364,7 +500,13 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
         if (!episodes.some((ep) => ep.duration > 0)) continue;
 
         const index = clamp(readCurrentIndex(doc(), els, group.header), 0, episodes.length - 1);
-        return { episodes, currentIndex: index, key: `dom:${loc().pathname}`, source: 'dom' };
+        return {
+          episodes,
+          currentIndex: index,
+          title: readHeaderTitle(group.header),
+          key: `dom:${loc().pathname}`,
+          source: 'dom'
+        };
       }
     } catch {
       /* 结构变了：当作没有，卡片不显示即可 */

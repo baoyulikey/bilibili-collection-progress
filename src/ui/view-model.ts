@@ -27,8 +27,11 @@ export function formatRate(rate: number): string {
 }
 
 /** 卡片还没拿到数据时的占位内容：与旧版静态模板里的初始值一致 */
+export const DEFAULT_TITLE = '合集总进度';
+
 export function emptyViewModel(): CardViewModel {
   return {
+    title: DEFAULT_TITLE,
     percent: 0,
     percentText: '0.0%',
     percentNumber: '0.0',
@@ -51,7 +54,7 @@ export function emptyViewModel(): CardViewModel {
   };
 }
 
-export function toViewModel(stats: ProgressStats): CardViewModel {
+export function toViewModel(stats: ProgressStats, title = ''): CardViewModel {
   const rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
   const isFullSpeed = Math.abs(rate - 1) <= 0.01;
   const rateText = formatRate(rate);
@@ -72,6 +75,8 @@ export function toViewModel(stats: ProgressStats): CardViewModel {
   const collectionPredictText = formatDuration(Math.round(stats.remain / rate));
 
   return {
+    // 标题用「当前这一栏」的名字（多 P = 视频名，合集 = 合集名）；拿不到才退回默认文案
+    title: title.trim() || DEFAULT_TITLE,
     percent,
     percentText,
     // 大字与 % 号分开排版，所以这里给不带 % 的纯数字

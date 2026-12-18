@@ -113,6 +113,13 @@ describe('toViewModel', () => {
     expect(vm.percentText).toBe('100.0%');
   });
 
+  it('卡片标题用当前这一栏的名字，拿不到才退回默认文案', () => {
+    expect(toViewModel(stats, 'Docker教程').title).toBe('Docker教程');
+    expect(toViewModel(stats, '  Docker教程  ').title).toBe('Docker教程');
+    expect(toViewModel(stats).title).toBe('合集总进度');
+    expect(toViewModel(stats, '   ').title).toBe('合集总进度');
+  });
+
   it('正序 / 倒序按钮文案跟着口径走', () => {
     expect(toViewModel(stats).orderText).toBe('正序');
     expect(toViewModel(stats).reversed).toBe(false);
@@ -126,6 +133,7 @@ describe('toViewModel', () => {
 describe('emptyViewModel', () => {
   it('占位文案与旧版静态模板一致', () => {
     const vm = emptyViewModel();
+    expect(vm.title).toBe('合集总进度');
     expect(vm.percentText).toBe('0.0%');
     expect(vm.episodeText).toBe('-');
     expect(vm.rateText).toBe('-');

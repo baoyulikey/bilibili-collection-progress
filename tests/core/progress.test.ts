@@ -30,6 +30,7 @@ function model(index: number, reversed = false): ProgressModel {
   return {
     episodes: DURATIONS.map((duration) => ({ cid: 0, duration, title: '' })),
     currentIndex: index,
+    title: '测试合集',
     key: 'test',
     source: 'state',
     reversed

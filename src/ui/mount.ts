@@ -186,8 +186,10 @@ export function createCard(options: CardOptions): CardHandle {
       });
     }
 
-    // DOM 更新完再量（flush: 'post'），800ms 的主循环与展开 / 收起都走这一条路
-    watch([vm, open], () => placement.schedule(), { flush: 'post' });
+    // 只有「会改变卡片尺寸」的变化才需要重新量落点：展开 / 收起、以及非 1x 时多出两行。
+    // 文字数字每 800ms 都在变，但宽度高度不变 —— 不能每次 paint 都强制量一遍页面布局，
+    // 在几万个节点的长页面上那是白白的持续开销。
+    watch([open, () => vm.value.showPredict], () => placement.schedule(), { flush: 'post' });
     watch(closed, applyVisibility);
 
     window.addEventListener('resize', () => placement.schedule());
@@ -199,6 +201,13 @@ export function createCard(options: CardOptions): CardHandle {
   /* ---------------- 对外接口 ---------------- */
 
   function paint(next: CardViewModel): void {
+    // 内容完全没变就别触发整棵卡片重渲染（暂停 / 静止时数字本来就不动）
+    const prev = vm.value;
+    let same = true;
+    for (const key of Object.keys(next) as Array<keyof CardViewModel>) {
+      if (prev[key] !== next[key]) { same = false; break; }
+    }
+    if (same) return;
     vm.value = next;
   }
 

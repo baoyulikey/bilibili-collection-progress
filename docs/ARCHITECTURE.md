@@ -14,11 +14,11 @@
                    │ 1. 采集  src/core/site.ts      │
                    │   （collect.ts 负责优先级+缓存） │
                    │                                │
-  页面内联状态 ───▶ │  fromState()  ← 扫 <script>    │
+  页面内联状态 ───▶ │  fromState()  ← 全局/脚本      │
   (__INITIAL_STATE__)│                               │
-                   │  fromDom()    ← 选集列表 DOM    │
+                   │  fromDom()    ← 分P/选集 DOM   │
                    └───────────────┬────────────────┘
-                                   │ model = { episodes, currentIndex, key, source }
+                                   │ model = { episodes, currentIndex, title, key, source }
                                    ▼
                    ┌────────────────────────────────┐
    <video> 状态 ───▶ │ 2. 计算  src/core/progress.ts  │
@@ -170,7 +170,7 @@ index = reversed ? count - 1 - raw : raw;      // raw = 数组下标
 
 采集层依赖 B 站这两个地方，改版时优先看这里：
 
-**内联状态**（首选）
+**内联状态**（首选；B 站部分页面启动后会把内联脚本从 DOM 里删掉，但 `window.__INITIAL_STATE__` 还在——页面世界先读全局，读不到再扫 `<script>` 文本）
 
 ```js
 window.__INITIAL_STATE__ = {
@@ -188,10 +188,16 @@ window.__INITIAL_STATE__ = {
 ```
 .video-pod
 ├── .video-pod__header
-│   └── .header-top > .left > .title + .amt「（3/25）」
-└── .video-pod__body > .video-pod__list > .video-pod__item
-    └── .simple-base-item > .name + .stat-item.duration「04:15」
+│   └── .header-top > .left > .title + .amt「（22/46）」
+└── .video-pod__body > .video-pod__list > .video-pod__item[data-key="BV…"]
+    ├── .simple-base-item.head / .name + .stat-item.duration   ← 该视频（合集里的一项）
+    └── .multi-p > .page-list > .page-item.sub                 ← 该视频自己的分 P（当前项带 active）
 ```
+
+**优先按「视频自己的分 P」算**（`readPages` / `readPagesFromDom` 都先于合集）：
+一个 25 P 的课程同时挂在 46 集的 UP 合集里时（真实案例 BV1Zn4y1X7AZ），看的是这门课，
+按 25 P 算才对；按外层合集会把 46 个互不相关的课程加起来（1000 多小时）。
+单 P 视频没有分 P，自然落回合集。
 
 `site.ts` 里还列了几套备选选择器（`.video-section-list`、`.list-box`、`.cur-list`），
 命中任意一套即可工作。所有选择器、状态字段名、夜间模式类名都只出现在 `site.ts` ——
@@ -199,14 +205,23 @@ window.__INITIAL_STATE__ = {
 
 ## 6. 几个关键设计决定
 
-### 6.1 为什么不直接读 `window.__INITIAL_STATE__`
+### 6.1 状态从哪来：先全局，再脚本文本，最后 DOM
 
-内容脚本运行在**隔离世界**，读不到页面的全局变量。早期版本用 `world: "MAIN"`（Chrome 111+）
-或注入 `<script>` 桥接，前者在 QQ 浏览器这类内核偏低的浏览器上会让整个扩展加载失败，
-后者会被 CSP 拦。
+- 扩展的 content script 跑在**隔离世界**，读不到页面的 `window.__INITIAL_STATE__`；
+  油猴 `@grant none` 跑在页面世界，读得到。所以 `readState()` 先看 `window.__INITIAL_STATE__`。
+- 为什么必须补这一步：B 站在大页面上启动后会把那段巨大的 `window.__INITIAL_STATE__=…` 脚本
+  **从 DOM 里删掉**（真实案例 BV1Zn4y1X7AZ，原脚本 2.25 MB），等我们注入时脚本文本已经没了，
+  只剩全局对象。只扫 `<script>` 会拿不到状态，退到 DOM 兜底，还读成外层合集。
+- 隔离世界拿不到全局时，退回扫描仍留在 DOM 里的 `<script>` 文本（老页面 / 小页面还在），
+  自己按花括号配对截 JSON 再 `JSON.parse`，不注入脚本、不需要主世界权限。
+- **但全局状态只属于首次加载的那条视频**：B 站是 SPA，换集只改地址栏和 DOM，
+  `window.__INITIAL_STATE__` 不会更新。`readState()` / `fromState()` 会用地址栏的 BV 号核对状态里的
+  `bvid`，对不上就跳过（继续找脚本或交给 DOM 兜底）；多 P 的当前集以地址栏 `?p=` 为准。
+  换页后的 10 个 tick 内主循环还会持续重新取数据，等 B 站把新合集渲染完，避免旧 DOM 把模型定死。
+- 都不行才走 DOM 兜底：优先读当前视频的 `.page-item.sub` 分 P 列表，没有再看合集列表。
 
-现在改成：扫描 `<script>` 标签的**文本内容**，自己按花括号配对截出 JSON 再 `JSON.parse`。
-不注入脚本、不需要主世界权限，Chromium 88+ 通用。
+不用 `world: "MAIN"` 或注入 `<script>` 桥接：前者要 Chrome 111+（会让 QQ 浏览器等低内核
+直接加载失败），后者会被 CSP 拦，也违反「只插一个宿主」的底线。
 
 ### 6.2 为什么源码拆模块，产物却是单文件
 
@@ -338,3 +353,4 @@ B 站切集不刷新页面，所以主循环每 800ms 检查一次 `location.hre
 | 收起态样式（宽度 / 标题栏 / 百分比） | `src/ui/card.css` 的 `.card.folded`、`.hd`、`.hdpct` |
 | `−` `+` 图标 | `src/ui/Card.vue` 里 `#fold` 按钮的插值 |
 | 百分比小数位 | `src/core/duration.ts` 的 `formatPercent` |
+

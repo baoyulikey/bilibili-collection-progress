@@ -23,6 +23,8 @@ export type ModelSource = 'state' | 'dom';
 export interface ProgressModel {
   episodes: Episode[];
   currentIndex: number;
+  /** 这份进度属于谁的名字：多 P 是这条视频的标题，合集是合集标题（DOM 兜底尽量读） */
+  title: string;
   /** 顺序记忆的 key：'season:xxx' / 'pages:BVxxx' / 'dom:pathname' */
   key: string;
   source: ModelSource;
@@ -81,6 +83,8 @@ export interface ProgressStats {
 
 /** 展示层输出：界面上要显示的每一段文案 */
 export interface CardViewModel {
+  /** 卡片标题：当前这一栏（视频 / 合集）的名字，读不到时用默认文案 */
+  title: string;
   percent: number;
   /** '79.6%' */
   percentText: string;

@@ -33,7 +33,7 @@ function pagesState(durations: number[], currentIndex: number): Record<string, u
   return {
     cid: current.cid,
     p: currentIndex + 1,
-    videoData: { bvid: 'BV1test00001', cid: current.cid, pages }
+    videoData: { bvid: 'BV1test00001', cid: current.cid, title: '测试用视频', pages }
   };
 }
 
@@ -89,6 +89,7 @@ describe('fromState', () => {
     expect(model?.episodes.length).toBe(6);
     expect(model?.currentIndex).toBe(2);
     expect(model?.source).toBe('state');
+    expect(model?.title).toBe('合集');
     expect(model?.key).toBe('season:42');
     expect(model?.episodes.reduce((sum, ep) => sum + ep.duration, 0)).toBe(1250);
   });
@@ -108,6 +109,57 @@ describe('fromState', () => {
     expect(model?.key).toBe('pages:BV1test00001');
   });
 
+  it('多 P 有 ?p= 时以地址栏为准（SPA 切 P 后全局 cid 还是旧的）', () => {
+    const site = createSite({ loc: fakeLocation('?p=3') });
+    const model = site.fromState(pagesState([107, 429, 279, 130], 0));
+
+    expect(model?.currentIndex).toBe(2);
+  });
+
+  it('状态属于另一条视频（SPA 切走后全局状态还是旧的）时直接返回 null', () => {
+    const site = createSite({ loc: fakeLocation('', '/video/BV1other0001/') });
+
+    expect(site.fromState(pagesState([107, 429], 0))).toBeNull();
+    expect(site.fromState(seasonState([255, 210], 0))).toBeNull();
+  });
+
+  it('多 P 视频同时挂在 UP 合集里时，以视频自己的分 P 为准', () => {
+    // 真实案例（BV1Zn4y1X7AZ）：25 P 的 Docker 课，同时属于 46 集的「AI应用&智能体」合集。
+    // 看的是这门课，就该按 25 P 算；按外层合集算会把 46 个不同课程加在一起（1000 多小时）。
+    const state = pagesState([107, 429, 279, 130, 240], 0);
+    const episodes = Array.from({ length: 46 }, (_, i) => ({
+      cid: 5000 + i,
+      title: `第 ${i + 1} 课`,
+      arc: { duration: 3600 }
+    }));
+    (state.videoData as Record<string, unknown>).ugc_season = { id: 999, sections: [{ episodes }] };
+
+    const site = createSite();
+    const model = site.fromState(state);
+
+    expect(model?.key).toBe('pages:BV1test00001');
+    // 多 P 时标题是这条视频自己的名字，不是外层合集（用户只关心眼前这一栏）
+    expect(model?.title).toBe('测试用视频');
+    expect(model?.episodes.length).toBe(5);
+    expect(model?.currentIndex).toBe(0);
+    expect(model?.episodes[1]?.title).toBe('P2');
+  });
+
+  it('单 P 视频在外层合集里时，仍按合集算', () => {
+    const state = seasonState([255, 210, 195], 1);
+    // 真实页面里 videoData.pages 也常在，但只有当前这 1 项
+    (state.videoData as Record<string, unknown>).pages = [
+      { cid: 1001, page: 1, part: '正片', duration: 210 }
+    ];
+
+    const site = createSite();
+    const model = site.fromState(state);
+
+    expect(model?.key).toBe('season:42');
+    expect(model?.episodes.length).toBe(3);
+    expect(model?.currentIndex).toBe(1);
+  });
+
   it('时长缺失过半就判为不可靠，交给 DOM 兜底', () => {
     const site = createSite();
     expect(site.fromState(seasonState([255, 0, 0, 0, 0, 170], 0))).toBeNull();
@@ -122,6 +174,69 @@ describe('fromState', () => {
     const site = createSite();
     expect(site.fromState({})).toBeNull();
     expect(site.fromState(null)).toBeNull();
+  });
+});
+
+/* ---------------- readState ---------------- */
+
+describe('readState', () => {
+  it('状态脚本被页面删掉后，仍能从 window.__INITIAL_STATE__ 读到', () => {
+    // 真实案例：B 站启动后会把巨大的内联状态脚本从 DOM 里删掉，但全局对象还在。
+    const state = pagesState([107, 429, 279, 130], 0);
+    const site = createSite({
+      doc: fakeDocument({ getElementsByTagName: () => [] }),
+      win: { innerHeight: 900, __INITIAL_STATE__: state } as unknown as Window,
+      loc: fakeLocation('?p=1')
+    });
+
+    const raw = site.readState();
+    expect(raw).not.toBeNull();
+    const model = site.fromState(raw);
+    expect(model?.key).toBe('pages:BV1test00001');
+    expect(model?.episodes.length).toBe(4);
+  });
+
+  it('没有全局对象时，退回扫 <script> 文本', () => {
+    const state = seasonState([255, 210, 195], 1);
+    const dom = createDom(
+      `<html><body><script>window.__INITIAL_STATE__=${JSON.stringify(state)};</script></body></html>`
+    );
+    const site = createSite({
+      doc: dom.window.document,
+      win: dom.window as unknown as Window,
+      loc: fakeLocation()
+    });
+
+    expect(site.readState()).not.toBeNull();
+  });
+
+  it('全局状态属于旧视频时忽略它，继续从脚本里找当前视频的状态', () => {
+    const fresh = pagesState([107, 429, 279, 130], 0);
+    fresh.bvid = 'BV1fresh0002';
+    (fresh.videoData as Record<string, unknown>).bvid = 'BV1fresh0002';
+
+    const dom = createDom(
+      `<html><body><script>window.__INITIAL_STATE__=${JSON.stringify(fresh)};</script></body></html>`
+    );
+    const site = createSite({
+      doc: dom.window.document,
+      win: { innerHeight: 900, __INITIAL_STATE__: pagesState([107, 429], 0) } as unknown as Window,
+      loc: fakeLocation('', '/video/BV1fresh0002/')
+    });
+
+    const raw = site.readState();
+    expect(raw).not.toBeNull();
+    expect(site.fromState(raw)?.key).toBe('pages:BV1fresh0002');
+  });
+
+  it('只有旧视频的全局状态时返回 null（交给 DOM 兜底）', () => {
+    const site = createSite({
+      doc: fakeDocument({ getElementsByTagName: () => [] }),
+      win: { innerHeight: 900, __INITIAL_STATE__: pagesState([107, 429], 0) } as unknown as Window,
+      loc: fakeLocation('', '/video/BV1new000002/')
+    });
+
+    expect(site.readState()).toBeNull();
   });
 });
 
@@ -146,6 +261,7 @@ describe('fromDom', () => {
 
     const model = site.fromDom();
     expect(model?.source).toBe('dom');
+    expect(model?.title).toBe('视频选集');
     expect(model?.episodes.length).toBe(4);
     expect(model?.currentIndex).toBe(2);
     expect(model?.episodes.map((ep) => ep.duration)).toEqual([255, 210, 195, 240]);
@@ -161,6 +277,53 @@ describe('fromDom', () => {
     });
 
     expect(createCollect(site).resolve()?.source).toBe('state');
+  });
+
+  it('当前视频挂在合集里且带分 P 时，DOM 兜底读它自己的分 P，而不是外层合集', () => {
+    // 真实结构：合集面板里当前视频那一项（data-key = 当前 bvid）下挂着它自己的分 P 列表，
+    // 当前所在的那一讲带 active 类。
+    const sub = (title: string, duration: string, active: boolean): string => `
+      <div class="simple-base-item page-item${active ? ' active' : ''} sub">
+        <div class="title"><div class="title-txt">${title}</div></div>
+        <div class="stats"><span class="stat-item duration">${duration}</span></div>
+      </div>`;
+    const item = (key: string, title: string, inner: string): string => `
+      <div class="pod-item video-pod__item simple" data-key="${key}">
+        <div class="simple-base-item head"><div class="title-txt">${title}</div></div>
+        ${inner}
+      </div>`;
+
+    const html = `<html><body>
+      <div class="video-pod"><div class="video-pod__list section">
+        ${item('BV1other0001', '别的课程', '<span class="stat-item duration">10:00</span>')}
+        ${item(
+          'BV1Zn4y1X7AZ',
+          'Docker教程',
+          `<div class="multi-p"><div class="page-list simple">
+            ${sub('01.课程简介-Docker', '01:47', false)}
+            ${sub('02. 基础 - Docker架构与容器化', '07:09', true)}
+            ${sub('03. 基础 - 购买云服务器', '04:39', false)}
+          </div></div>`
+        )}
+      </div></div>
+    </body></html>`;
+
+    const dom = createDom(html, 'https://www.bilibili.com/video/BV1Zn4y1X7AZ/');
+    const site = createSite({
+      doc: dom.window.document,
+      win: dom.window as unknown as Window,
+      loc: dom.window.location
+    });
+
+    const model = site.fromDom();
+    expect(model?.source).toBe('dom');
+    // 标题取当前这一栏的名字（视频标题），不是合集头部的名字
+    expect(model?.title).toBe('Docker教程');
+    expect(model?.key).toBe('dom:pages:BV1Zn4y1X7AZ');
+    expect(model?.episodes.length).toBe(3);
+    expect(model?.episodes.map((ep) => ep.duration)).toEqual([107, 429, 279]);
+    expect(model?.currentIndex).toBe(1);
+    expect(model?.episodes[1]?.title).toContain('Docker架构');
   });
 });
 

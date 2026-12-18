@@ -86,6 +86,7 @@ describe('端到端：数据渲染', () => {
     opened.push(dom);
 
     expect(host.isConnected).toBe(true);
+    expect(text(sr, 'ttl')).toBe('测试用合集');
     expect(text(sr, 'pct')).toBe('15.3');
     expect(text(sr, 'sub')).toBe('已看 03:11 / 共 20:50');
     expect(sr.getElementById('total')).toBeNull();
@@ -117,6 +118,7 @@ describe('端到端：数据渲染', () => {
     });
     opened.push(dom);
 
+    expect(text(sr, 'ttl')).toBe('测试用视频');
     expect(text(sr, 'sub')).toBe('已看 01:19 / 共 17:54');
     expect(text(sr, 'ep')).toBe('1 / 8 集');
     expect(text(sr, 'pct')).toBe('7.36');
@@ -155,6 +157,42 @@ describe('端到端：数据渲染', () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
 
     expect(dom.window.document.querySelectorAll('#bcp-host').length).toBe(1);
+  });
+});
+
+describe('端到端：SPA 切换视频', () => {
+  it('切到另一个合集后，卡片标题跟着更新（不会停在旧视频）', async () => {
+    const { dom, sr } = await bootDom({
+      mode: 'pages',
+      currentIndex: 0,
+      durations: MULTI_DURATIONS.slice(0, 4),
+      video: { duration: 105, currentTime: 30, playbackRate: 1 }
+    }, 900);
+    opened.push(dom);
+
+    expect(text(sr, 'ttl')).toBe('测试用视频');
+
+    // 模拟 B 站换集：地址栏先变，DOM 过一会儿才渲染出新合集
+    dom.window.history.pushState({}, '', '/video/BV1new0000002/');
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    const doc = dom.window.document;
+    (doc.querySelector('.video-pod__header .title') as HTMLElement).textContent = '2024最新 Git';
+    (doc.querySelector('.video-pod__header .amt') as HTMLElement).textContent = '（1/5）';
+    (doc.querySelector('.video-pod__list') as HTMLElement).innerHTML = [
+      'Git 入门', 'Git 分支', 'Git 合并', 'Git 远程', 'Git 冲突'
+    ].map((title) => `
+      <div class="video-pod__item">
+        <div class="simple-base-item">
+          <div class="name">${title}</div>
+          <div class="stat-item duration">10:00</div>
+        </div>
+      </div>`).join('');
+
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+
+    expect(text(sr, 'ttl')).toBe('2024最新 Git');
+    expect(text(sr, 'ep')).toBe('1 / 5 集');
   });
 });
 

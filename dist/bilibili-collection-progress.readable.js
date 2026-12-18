@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      2.0.0
+// @version      2.0.1
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -17,7 +17,7 @@
 /*!
  * B站合集总进度 —— 油猴 / 可读版
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 2.0.0
+ * 版本 2.0.1
  *
  * 本文件由 scripts/build.mjs 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -157,7 +157,7 @@
     }
   }
   function readSeason(video, fallbackKey) {
-    var _a;
+    var _a, _b;
     const season = rec(video[FIELD.season]);
     const sections = list(season == null ? void 0 : season[FIELD.sections]);
     if (!season || !sections.length) return null;
@@ -177,9 +177,15 @@
       }
     }
     if (episodes.length < LIMITS.minEpisodes) return null;
-    return { episodes, key: `season:${String(season.id || video.bvid || fallbackKey)}` };
+    return {
+      episodes,
+      key: `season:${String(season.id || video.bvid || fallbackKey)}`,
+      // 合集标题是用户认得的名字；实在没有就看第一个分区名（B 站有些合集只有一个「正片」）
+      title: (text(season.title) || text((_b = rec(sections[0])) == null ? void 0 : _b.title)).trim()
+    };
   }
   function readPages(video, fallbackKey) {
+    var _a;
     const pages = list(video[FIELD.pages]);
     if (pages.length < LIMITS.minEpisodes) return null;
     const episodes = pages.map((rawPage, index) => {
@@ -190,7 +196,12 @@
         title: text(page.part || `P${index + 1}`).slice(0, LIMITS.maxTitleLength)
       };
     });
-    return { episodes, key: `pages:${String(video.bvid || fallbackKey)}` };
+    const firstPart = (_a = rec(pages[0])) == null ? void 0 : _a["part"];
+    return {
+      episodes,
+      key: `pages:${String(video.bvid || fallbackKey)}`,
+      title: (text(video.title) || text(firstPart)).trim()
+    };
   }
   function readEpisodeDuration(el) {
     const durationEl = el.querySelector('[class*="duration"],[class*="time"],[class*="length"]');
@@ -222,14 +233,35 @@
     const doc2 = () => overrides.doc || document;
     const win = () => overrides.win || window;
     const loc = () => overrides.loc || location;
+    function currentBvid() {
+      try {
+        const matched = loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
+        return matched ? matched[1] ?? "" : "";
+      } catch {
+        return "";
+      }
+    }
+    function matchesPath(root) {
+      const expected = currentBvid();
+      if (!expected) return true;
+      const video = rec(root[FIELD.root]);
+      const bvid = text(root.bvid) || text(video == null ? void 0 : video.bvid);
+      return !bvid || bvid === expected;
+    }
     function readState() {
+      try {
+        const live = win().__INITIAL_STATE__;
+        const fromWindow = rec(live);
+        if (fromWindow && fromWindow[FIELD.root] && matchesPath(fromWindow)) return fromWindow;
+      } catch {
+      }
       try {
         const scripts = doc2().getElementsByTagName("script");
         for (const script of Array.from(scripts)) {
           const source = script.textContent;
           if (!source || source.indexOf(STATE_KEY) < 0) continue;
           const state = parseStateText(source);
-          if (state && state[FIELD.root]) return state;
+          if (state && state[FIELD.root] && matchesPath(state)) return state;
         }
       } catch {
       }
@@ -246,9 +278,10 @@
       try {
         const root = rec(state);
         if (!root || !root[FIELD.root]) return null;
+        if (!matchesPath(root)) return null;
         const video = rec(root[FIELD.root]);
         if (!video) return null;
-        const parsed = readSeason(video, loc().pathname) || readPages(video, loc().pathname);
+        const parsed = readPages(video, loc().pathname) || readSeason(video, loc().pathname);
         if (!parsed) return null;
         const { episodes } = parsed;
         if (episodes.length > LIMITS.maxEpisodes) return null;
@@ -257,20 +290,63 @@
         if (currentCid) {
           index = episodes.findIndex((ep) => ep.cid > 0 && ep.cid === currentCid);
         }
-        if (index < 0 && parsed.key.indexOf("pages:") === 0) {
-          const pNum = toNumber(readQueryParam("p")) || toNumber(root.p) || 1;
-          index = clamp(pNum - 1, 0, episodes.length - 1);
+        if (parsed.key.indexOf("pages:") === 0) {
+          const pQuery = toNumber(readQueryParam("p"));
+          if (pQuery > 0) {
+            index = clamp(pQuery - 1, 0, episodes.length - 1);
+          } else if (index < 0) {
+            const pNum = toNumber(root.p) || 1;
+            index = clamp(pNum - 1, 0, episodes.length - 1);
+          }
         }
         if (index < 0 || index >= episodes.length) return null;
         const withDuration = episodes.filter((ep) => ep.duration > 0).length;
         if (withDuration < episodes.length * LIMITS.durationCoverage) return null;
-        return { episodes, currentIndex: index, key: parsed.key, source: "state" };
+        return { episodes, currentIndex: index, title: parsed.title, key: parsed.key, source: "state" };
       } catch {
         return null;
       }
     }
+    function readItemTitle(item) {
+      const head = item.querySelector(".simple-base-item:not(.page-item)") || item.querySelector(".simple-base-item") || item;
+      const titleEl = head.querySelector('.name, .title, .title-txt, [class*="name"], [class*="title"]');
+      const raw = (titleEl ? titleEl.textContent : head.textContent) || "";
+      return raw.replace(/\s+/g, " ").trim().slice(0, LIMITS.maxTitleLength);
+    }
+    function readHeaderTitle(headerSelector) {
+      const header = doc2().querySelector(headerSelector);
+      if (!header) return "";
+      const titleEl = header.querySelector('.title, [class*="title"]');
+      const raw = (titleEl ? titleEl.textContent : header.textContent) || "";
+      return raw.replace(/[（(]\s*\d+\s*\/\s*\d+\s*[)）]/g, "").replace(/\s+/g, " ").trim().slice(0, LIMITS.maxTitleLength);
+    }
+    function readPagesFromDom() {
+      const bvid = (loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/) || [])[1];
+      if (!bvid) return null;
+      const item = doc2().querySelector(`.video-pod__item[data-key="${bvid}"]`);
+      if (!item) return null;
+      const nodes = Array.from(item.querySelectorAll(".page-item.sub"));
+      if (nodes.length < LIMITS.minEpisodes) return null;
+      const episodes = nodes.map((el) => {
+        const titleEl = el.querySelector(".title-txt");
+        const title = (titleEl ? titleEl.textContent : el.textContent || "").replace(/\s+/g, " ").trim();
+        return { cid: 0, duration: readEpisodeDuration(el), title: title.slice(0, LIMITS.maxTitleLength) };
+      });
+      if (!episodes.some((ep) => ep.duration > 0)) return null;
+      let index = nodes.findIndex((el) => /(^|\s)active(\s|$)/.test(el.getAttribute("class") || ""));
+      if (index < 0) index = clamp(toNumber(readQueryParam("p")) - 1, 0, episodes.length - 1);
+      return {
+        episodes,
+        currentIndex: index,
+        title: readItemTitle(item),
+        key: `dom:pages:${bvid}`,
+        source: "dom"
+      };
+    }
     function fromDom() {
       try {
+        const pages = readPagesFromDom();
+        if (pages) return pages;
         for (const group of DOM_GROUPS) {
           const els = Array.from(doc2().querySelectorAll(group.items)).filter((el) => el.children.length > 0);
           if (els.length < LIMITS.minEpisodes) continue;
@@ -282,7 +358,13 @@
           });
           if (!episodes.some((ep) => ep.duration > 0)) continue;
           const index = clamp(readCurrentIndex(doc2(), els, group.header), 0, episodes.length - 1);
-          return { episodes, currentIndex: index, key: `dom:${loc().pathname}`, source: "dom" };
+          return {
+            episodes,
+            currentIndex: index,
+            title: readHeaderTitle(group.header),
+            key: `dom:${loc().pathname}`,
+            source: "dom"
+          };
         }
       } catch {
       }
@@ -7259,42 +7341,43 @@
     class: "hd",
     id: "hd"
   };
-  const _hoisted_2 = ["title", "aria-label", "aria-expanded"];
-  const _hoisted_3 = {
+  const _hoisted_2 = ["title"];
+  const _hoisted_3 = ["title", "aria-label", "aria-expanded"];
+  const _hoisted_4 = {
     class: "bd",
     id: "bd"
   };
-  const _hoisted_4 = { class: "pct" };
-  const _hoisted_5 = { id: "pct" };
-  const _hoisted_6 = {
+  const _hoisted_5 = { class: "pct" };
+  const _hoisted_6 = { id: "pct" };
+  const _hoisted_7 = {
     class: "sub",
     id: "sub"
   };
-  const _hoisted_7 = { class: "bar" };
-  const _hoisted_8 = { class: "row" };
-  const _hoisted_9 = { id: "ep" };
-  const _hoisted_10 = { class: "row" };
-  const _hoisted_11 = { id: "cur" };
-  const _hoisted_12 = { class: "row" };
-  const _hoisted_13 = { id: "rem-ep" };
-  const _hoisted_14 = { class: "row" };
-  const _hoisted_15 = { id: "rem" };
-  const _hoisted_16 = { id: "rate" };
-  const _hoisted_17 = {
+  const _hoisted_8 = { class: "bar" };
+  const _hoisted_9 = { class: "row" };
+  const _hoisted_10 = { id: "ep" };
+  const _hoisted_11 = { class: "row" };
+  const _hoisted_12 = { id: "cur" };
+  const _hoisted_13 = { class: "row" };
+  const _hoisted_14 = { id: "rem-ep" };
+  const _hoisted_15 = { class: "row" };
+  const _hoisted_16 = { id: "rem" };
+  const _hoisted_17 = { id: "rate" };
+  const _hoisted_18 = {
     class: "row predict",
     id: "ep-predict-row"
   };
-  const _hoisted_18 = { id: "ep-predict-label" };
-  const _hoisted_19 = { id: "ep-predict" };
-  const _hoisted_20 = {
+  const _hoisted_19 = { id: "ep-predict-label" };
+  const _hoisted_20 = { id: "ep-predict" };
+  const _hoisted_21 = {
     class: "row predict",
     id: "col-predict-row"
   };
-  const _hoisted_21 = { id: "col-predict-label" };
-  const _hoisted_22 = { id: "col-predict" };
-  const _hoisted_23 = { class: "ft" };
-  const _hoisted_24 = ["title"];
-  const _hoisted_25 = { id: "order-text" };
+  const _hoisted_22 = { id: "col-predict-label" };
+  const _hoisted_23 = { id: "col-predict" };
+  const _hoisted_24 = { class: "ft" };
+  const _hoisted_25 = ["title"];
+  const _hoisted_26 = { id: "order-text" };
   const _sfc_main = /* @__PURE__ */ defineComponent({
     __name: "Card",
     props: {
@@ -7312,10 +7395,11 @@
         }, [
           createBaseVNode("div", _hoisted_1, [
             _cache[3] || (_cache[3] = createBaseVNode("span", { class: "dot" }, null, -1)),
-            _cache[4] || (_cache[4] = createBaseVNode("span", {
+            createBaseVNode("span", {
               class: "ttl",
-              id: "ttl"
-            }, "合集总进度", -1)),
+              id: "ttl",
+              title: __props.vm.title
+            }, toDisplayString(__props.vm.title), 9, _hoisted_2),
             withDirectives(createBaseVNode("span", {
               class: "hdpct",
               id: "hd-pct"
@@ -7329,7 +7413,7 @@
               "aria-label": __props.open ? "收起内容" : "展开内容",
               "aria-expanded": __props.open,
               onClick: _cache[0] || (_cache[0] = withModifiers(($event) => emit2("toggle"), ["stop"]))
-            }, toDisplayString(__props.open ? "−" : "+"), 9, _hoisted_2),
+            }, toDisplayString(__props.open ? "−" : "+"), 9, _hoisted_3),
             createBaseVNode("button", {
               class: "mini close",
               id: "close",
@@ -7338,63 +7422,63 @@
               onClick: _cache[1] || (_cache[1] = withModifiers(($event) => emit2("close"), ["stop"]))
             }, "×")
           ]),
-          withDirectives(createBaseVNode("div", _hoisted_3, [
-            createBaseVNode("div", _hoisted_4, [
-              createBaseVNode("span", _hoisted_5, toDisplayString(__props.vm.percentNumber), 1),
-              _cache[5] || (_cache[5] = createBaseVNode("em", null, "%", -1))
+          withDirectives(createBaseVNode("div", _hoisted_4, [
+            createBaseVNode("div", _hoisted_5, [
+              createBaseVNode("span", _hoisted_6, toDisplayString(__props.vm.percentNumber), 1),
+              _cache[4] || (_cache[4] = createBaseVNode("em", null, "%", -1))
             ]),
-            createBaseVNode("div", _hoisted_6, toDisplayString(__props.vm.summaryText), 1),
-            createBaseVNode("div", _hoisted_7, [
+            createBaseVNode("div", _hoisted_7, toDisplayString(__props.vm.summaryText), 1),
+            createBaseVNode("div", _hoisted_8, [
               createBaseVNode("div", {
                 class: "fill",
                 id: "fill",
                 style: normalizeStyle({ width: __props.vm.fillWidth })
               }, null, 4)
             ]),
-            createBaseVNode("div", _hoisted_8, [
-              _cache[6] || (_cache[6] = createBaseVNode("span", null, "当前集数", -1)),
-              createBaseVNode("b", _hoisted_9, toDisplayString(__props.vm.episodeText), 1)
+            createBaseVNode("div", _hoisted_9, [
+              _cache[5] || (_cache[5] = createBaseVNode("span", null, "当前集数", -1)),
+              createBaseVNode("b", _hoisted_10, toDisplayString(__props.vm.episodeText), 1)
             ]),
-            createBaseVNode("div", _hoisted_10, [
-              _cache[7] || (_cache[7] = createBaseVNode("span", null, "本集进度", -1)),
-              createBaseVNode("b", _hoisted_11, toDisplayString(__props.vm.currentText), 1)
+            createBaseVNode("div", _hoisted_11, [
+              _cache[6] || (_cache[6] = createBaseVNode("span", null, "本集进度", -1)),
+              createBaseVNode("b", _hoisted_12, toDisplayString(__props.vm.currentText), 1)
             ]),
-            createBaseVNode("div", _hoisted_12, [
-              _cache[8] || (_cache[8] = createBaseVNode("span", null, "本集剩余时长", -1)),
-              createBaseVNode("b", _hoisted_13, toDisplayString(__props.vm.episodeRemainText), 1)
+            createBaseVNode("div", _hoisted_13, [
+              _cache[7] || (_cache[7] = createBaseVNode("span", null, "本集剩余时长", -1)),
+              createBaseVNode("b", _hoisted_14, toDisplayString(__props.vm.episodeRemainText), 1)
             ]),
-            createBaseVNode("div", _hoisted_14, [
-              _cache[9] || (_cache[9] = createBaseVNode("span", null, "合集剩余时长", -1)),
-              createBaseVNode("b", _hoisted_15, toDisplayString(__props.vm.remainText), 1)
+            createBaseVNode("div", _hoisted_15, [
+              _cache[8] || (_cache[8] = createBaseVNode("span", null, "合集剩余时长", -1)),
+              createBaseVNode("b", _hoisted_16, toDisplayString(__props.vm.remainText), 1)
             ]),
             createBaseVNode("div", {
               class: normalizeClass(["row", { predict: __props.vm.showPredict }]),
               id: "rate-row"
             }, [
-              _cache[10] || (_cache[10] = createBaseVNode("span", null, "当前倍速", -1)),
-              createBaseVNode("b", _hoisted_16, toDisplayString(__props.vm.rateText), 1)
+              _cache[9] || (_cache[9] = createBaseVNode("span", null, "当前倍速", -1)),
+              createBaseVNode("b", _hoisted_17, toDisplayString(__props.vm.rateText), 1)
             ], 2),
-            withDirectives(createBaseVNode("div", _hoisted_17, [
-              createBaseVNode("span", _hoisted_18, toDisplayString(__props.vm.episodePredictLabel), 1),
-              createBaseVNode("b", _hoisted_19, toDisplayString(__props.vm.episodePredictText), 1)
+            withDirectives(createBaseVNode("div", _hoisted_18, [
+              createBaseVNode("span", _hoisted_19, toDisplayString(__props.vm.episodePredictLabel), 1),
+              createBaseVNode("b", _hoisted_20, toDisplayString(__props.vm.episodePredictText), 1)
             ], 512), [
               [vShow, __props.vm.showPredict]
             ]),
-            withDirectives(createBaseVNode("div", _hoisted_20, [
-              createBaseVNode("span", _hoisted_21, toDisplayString(__props.vm.collectionPredictLabel), 1),
-              createBaseVNode("b", _hoisted_22, toDisplayString(__props.vm.collectionPredictText), 1)
+            withDirectives(createBaseVNode("div", _hoisted_21, [
+              createBaseVNode("span", _hoisted_22, toDisplayString(__props.vm.collectionPredictLabel), 1),
+              createBaseVNode("b", _hoisted_23, toDisplayString(__props.vm.collectionPredictText), 1)
             ], 512), [
               [vShow, __props.vm.showPredict]
             ]),
-            createBaseVNode("div", _hoisted_23, [
-              _cache[12] || (_cache[12] = createBaseVNode("span", null, "按住标题可拖动", -1)),
+            createBaseVNode("div", _hoisted_24, [
+              _cache[11] || (_cache[11] = createBaseVNode("span", null, "按住标题可拖动", -1)),
               createBaseVNode("button", {
                 class: normalizeClass(["order", { on: __props.vm.reversed }]),
                 id: "order",
                 title: "当前按" + __props.vm.orderText + "排列，点一下切换",
                 onClick: _cache[2] || (_cache[2] = withModifiers(($event) => emit2("order"), ["stop"]))
               }, [
-                _cache[11] || (_cache[11] = createBaseVNode("svg", {
+                _cache[10] || (_cache[10] = createBaseVNode("svg", {
                   class: "ico",
                   viewBox: "0 0 16 16",
                   fill: "none",
@@ -7407,8 +7491,8 @@
                   createBaseVNode("path", { d: "M4.6 13.4V3.2M2.9 4.9l1.7-1.7 1.7 1.7" }),
                   createBaseVNode("path", { d: "M11.4 2.6v10.2M9.7 11.1l1.7 1.7 1.7-1.7" })
                 ], -1)),
-                createBaseVNode("span", _hoisted_25, toDisplayString(__props.vm.orderText), 1)
-              ], 10, _hoisted_24)
+                createBaseVNode("span", _hoisted_26, toDisplayString(__props.vm.orderText), 1)
+              ], 10, _hoisted_25)
             ])
           ], 512), [
             [vShow, __props.open]
@@ -7423,8 +7507,10 @@
     const r = Math.round(Math.max(Number(rate) || 1, MIN_RATE) * 100) / 100;
     return `${r % 1 === 0 ? r.toFixed(1) : String(r)}x`;
   }
+  const DEFAULT_TITLE = "合集总进度";
   function emptyViewModel() {
     return {
+      title: DEFAULT_TITLE,
       percent: 0,
       percentText: "0.0%",
       percentNumber: "0.0",
@@ -7446,7 +7532,7 @@
       orderText: "正序"
     };
   }
-  function toViewModel(stats) {
+  function toViewModel(stats, title = "") {
     const rate = Math.max(Number(stats.rate) || 1, MIN_RATE);
     const isFullSpeed = Math.abs(rate - 1) <= 0.01;
     const rateText = formatRate(rate);
@@ -7459,6 +7545,8 @@
     const episodePredictText = formatDuration(Math.round(remainInCurrent / rate));
     const collectionPredictText = formatDuration(Math.round(stats.remain / rate));
     return {
+      // 标题用「当前这一栏」的名字（多 P = 视频名，合集 = 合集名）；拿不到才退回默认文案
+      title: title.trim() || DEFAULT_TITLE,
       percent,
       percentText,
       // 大字与 % 号分开排版，所以这里给不带 % 的纯数字
@@ -7788,13 +7876,22 @@
           }
         });
       }
-      watch([vm, open], () => placement.schedule(), { flush: "post" });
+      watch([open, () => vm.value.showPredict], () => placement.schedule(), { flush: "post" });
       watch(closed, applyVisibility);
       window.addEventListener("resize", () => placement.schedule());
       applyVisibility();
       placement.layout();
     }
     function paint(next) {
+      const prev = vm.value;
+      let same = true;
+      for (const key of Object.keys(next)) {
+        if (prev[key] !== next[key]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
       vm.value = next;
     }
     return {
@@ -7827,6 +7924,7 @@
   const RETRY_EVERY = 8;
   const THEME_CHECK_EVERY = 6;
   const MISS_HIDE_TICKS = 10;
+  const SETTLE_TICKS = 10;
   const ORDER_MEMORY = 40;
   function createApp() {
     const store = createLocalStore();
@@ -7836,6 +7934,7 @@
     let model = null;
     let ticks = 0;
     let missTicks = 0;
+    let settleTicks = 0;
     let lastHref = location.href;
     let darkState = null;
     let timer = null;
@@ -7880,7 +7979,7 @@
     function buildModel() {
       const next = collect.resolve();
       if (!next || next.episodes.length < 2) return;
-      const unchanged = model && model.key === next.key && model.currentIndex === next.currentIndex && model.episodes.length === next.episodes.length;
+      const unchanged = model && model.key === next.key && model.title === next.title && model.currentIndex === next.currentIndex && model.episodes.length === next.episodes.length;
       if (unchanged) return;
       next.reversed = isReversed(next.key);
       model = next;
@@ -7898,7 +7997,7 @@
     }
     function paint() {
       if (!model || !card.isMounted()) return;
-      card.paint(toViewModel(progress.compute(model)));
+      card.paint(toViewModel(progress.compute(model), model.title));
       updateTheme();
     }
     function tick() {
@@ -7908,6 +8007,7 @@
         model = null;
         ticks = 0;
         missTicks = 0;
+        settleTicks = SETTLE_TICKS;
         collect.invalidate();
         try {
           buildModel();
@@ -7916,6 +8016,13 @@
         return;
       }
       if (model) {
+        if (settleTicks > 0) {
+          settleTicks--;
+          try {
+            buildModel();
+          } catch {
+          }
+        }
         paint();
         return;
       }

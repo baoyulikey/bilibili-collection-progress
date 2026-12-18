@@ -96,7 +96,15 @@ async function main() {
   write('dist/bilibili-collection-progress.user.js', userscriptHeader('油猴 / Tampermonkey') + min);
   write('dist/bilibili-collection-progress.readable.js', userscriptHeader('油猴 / 可读版') + readable);
 
-  fs.rmSync(BUILD_DIR, { recursive: true, force: true });
+  // 只清构建自己产生的两个子目录：.build 里还放着预览页 / 截图等，整目录删太粗，
+  // 而且在部分环境里「删除失败」不该让一次成功的构建报错。
+  for (const temp of ['min', 'readable']) {
+    try {
+      fs.rmSync(path.join(BUILD_DIR, temp), { recursive: true, force: true });
+    } catch {
+      /* 清不掉就算了，下次 emptyOutDir 会覆盖 */
+    }
+  }
   console.log(`  版本：${manifest.version}（零权限、零网络请求）`);
 }
 

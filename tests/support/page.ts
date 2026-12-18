@@ -54,7 +54,7 @@ function buildState(mode: 'season' | 'pages', episodes: BuiltEpisode[], currentI
     bvid: BVID,
     cid: current.cid,
     videos: episodes.length,
-    title: '测试用合集'
+    title: '测试用视频'
   };
 
   if (mode === 'season') {

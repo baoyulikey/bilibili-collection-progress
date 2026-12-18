@@ -31,7 +31,7 @@ const emit = defineEmits<{
   <div class="card" id="card" :class="{ folded: !open, dark }">
     <div class="hd" id="hd">
       <span class="dot"></span>
-      <span class="ttl" id="ttl">合集总进度</span>
+      <span class="ttl" id="ttl" :title="vm.title">{{ vm.title }}</span>
       <span class="hdpct" id="hd-pct" v-show="!open">{{ vm.percentText }}</span>
       <button class="mini" id="fold"
               :title="open ? '收起内容（只留标题栏）' : '展开内容'"

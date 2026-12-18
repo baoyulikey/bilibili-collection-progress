@@ -31,6 +31,8 @@ const RETRY_EVERY = 8;
 const THEME_CHECK_EVERY = 6;
 /** 连续这么多个 tick 拿不到数据，就把卡片藏起来 */
 const MISS_HIDE_TICKS = 10;
+/** 换页后持续重新核对这么多个 tick，等 B 站把新内容渲染完 */
+const SETTLE_TICKS = 10;
 /** 最多记住多少个合集的正序 / 倒序选择 */
 const ORDER_MEMORY = 40;
 
@@ -50,6 +52,8 @@ export function createApp(): App {
   let model: ProgressModel | null = null;
   let ticks = 0;
   let missTicks = 0;
+  /** 地址栏刚变过：接下来几个 tick 继续重新取数据，别急着用旧 DOM 定住 */
+  let settleTicks = 0;
   let lastHref = location.href;
   let darkState: boolean | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -120,6 +124,7 @@ export function createApp(): App {
     if (!next || next.episodes.length < 2) return;
 
     const unchanged = model && model.key === next.key &&
+      model.title === next.title &&
       model.currentIndex === next.currentIndex &&
       model.episodes.length === next.episodes.length;
     if (unchanged) return;
@@ -148,7 +153,7 @@ export function createApp(): App {
   function paint(): void {
     if (!model || !card.isMounted()) return;
 
-    card.paint(toViewModel(progress.compute(model)));
+    card.paint(toViewModel(progress.compute(model), model.title));
     updateTheme();
   }
 
@@ -163,12 +168,19 @@ export function createApp(): App {
       model = null;
       ticks = 0;
       missTicks = 0;
+      settleTicks = SETTLE_TICKS;
       collect.invalidate();
       try { buildModel(); } catch { /* 忽略，下个 tick 再试 */ }
       return;
     }
 
     if (model) {
+      // 换页瞬间 DOM / 状态可能还没更新完：旧内容先顶着，随后几个 tick 继续核对。
+      // 拿到新标题 / 新分 P 就换掉，避免把上一个视频的模型一直定在卡片上。
+      if (settleTicks > 0) {
+        settleTicks--;
+        try { buildModel(); } catch { /* 忽略 */ }
+      }
       paint();
       return;
     }
