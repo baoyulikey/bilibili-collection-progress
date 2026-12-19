@@ -2,7 +2,7 @@
 // @name         B站合集总进度
 // @name:zh-CN   B站合集总进度
 // @namespace    bilibili-collection-progress
-// @version      2.0.1
+// @version      2.0.2
 // @description  在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
 // @author       baoyulikey
 // @homepageURL  https://github.com/baoyulikey/bilibili-collection-progress
@@ -17,7 +17,7 @@
 /*!
  * B站合集总进度 —— 油猴 / 可读版
  * 在 B 站视频合集/分P 视频中显示整个合集的总观看进度、已看与剩余时长，按当前倍速估算还需多久。
- * 版本 2.0.1
+ * 版本 2.0.2
  *
  * 本文件由 scripts/build.mjs 从 src/ 自动生成，请勿直接编辑。
  * 源码结构与设计说明见 README.md / docs/ARCHITECTURE.md
@@ -156,32 +156,60 @@
       return null;
     }
   }
-  function readSeason(video, fallbackKey) {
-    var _a, _b;
+  function readSeason(video, fallbackKey, currentCid = 0, currentBvid = "") {
     const season = rec(video[FIELD.season]);
     const sections = list(season == null ? void 0 : season[FIELD.sections]);
     if (!season || !sections.length) return null;
-    const episodes = [];
-    for (const rawSection of sections) {
-      const items = list((_a = rec(rawSection)) == null ? void 0 : _a[FIELD.episodes]);
-      if (!items.length) continue;
+    const parsedSections = sections.map((rawSection, index) => {
+      const section = rec(rawSection) ?? {};
+      const items = list(section[FIELD.episodes]);
+      const rawItems = [];
+      const episodes = [];
       for (const rawItem of items) {
         const item = rec(rawItem) ?? {};
         const arc = rec(item[FIELD.arc]) ?? {};
         const page = rec(item.page);
+        rawItems.push(item);
         episodes.push({
           cid: toNumber(item.cid),
           duration: toNumber(arc.duration) || toNumber(item.duration) || toNumber(page == null ? void 0 : page.duration),
           title: text(item.title || arc.title).slice(0, LIMITS.maxTitleLength)
         });
       }
+      const rawId = section.id;
+      return {
+        id: rawId === void 0 || rawId === null ? String(index + 1) : String(rawId),
+        title: text(section.title).trim(),
+        episodes,
+        rawItems
+      };
+    }).filter((section) => section.episodes.length > 0);
+    const first = parsedSections[0];
+    if (!first) return null;
+    const multiSection = parsedSections.length > 1;
+    let target = first;
+    if (multiSection) {
+      const found = parsedSections.find(
+        (section) => section.rawItems.some((item) => {
+          var _a;
+          const itemCid = toNumber(item.cid) || toNumber((_a = rec(item.page)) == null ? void 0 : _a.cid);
+          if (currentCid > 0 && itemCid === currentCid) return true;
+          const itemBvid = text(item.bvid);
+          return !!currentBvid && !!itemBvid && itemBvid === currentBvid;
+        })
+      );
+      if (!found) return null;
+      target = found;
     }
-    if (episodes.length < LIMITS.minEpisodes) return null;
+    if (target.episodes.length < LIMITS.minEpisodes) return null;
+    const seasonId = String(season.id || video.bvid || fallbackKey);
+    const seasonTitle = text(season.title).trim();
     return {
-      episodes,
-      key: `season:${String(season.id || video.bvid || fallbackKey)}`,
-      // 合集标题是用户认得的名字；实在没有就看第一个分区名（B 站有些合集只有一个「正片」）
-      title: (text(season.title) || text((_b = rec(sections[0])) == null ? void 0 : _b.title)).trim()
+      episodes: target.episodes,
+      // 顺序选择也按分区记：同一合集下不同分区可以各自正序 / 倒序
+      key: multiSection ? `season:${seasonId}:${target.id}` : `season:${seasonId}`,
+      // 多分区显示当前分区名（如「恐龙战队」）；单分区仍用合集标题，没有才退到分区名
+      title: multiSection ? target.title || seasonTitle : seasonTitle || target.title
     };
   }
   function readPages(video, fallbackKey) {
@@ -213,11 +241,6 @@
     return matched ? parseDuration(matched[1] ?? "") : 0;
   }
   function readCurrentIndex(doc2, els, headerSelector) {
-    const header = doc2.querySelector(headerSelector);
-    const amountEl = header == null ? void 0 : header.querySelector(AMOUNT_SELECTOR);
-    const target = amountEl || header;
-    const matched = ((target == null ? void 0 : target.textContent) || "").match(/(\d+)\s*\/\s*(\d+)/);
-    if (matched) return toNumber(matched[1]) - 1;
     for (let i = 0; i < els.length; i++) {
       const el = els[i];
       if (!el) continue;
@@ -227,6 +250,11 @@
         return i;
       }
     }
+    const header = doc2.querySelector(headerSelector);
+    const amountEl = header == null ? void 0 : header.querySelector(AMOUNT_SELECTOR);
+    const target = amountEl || header;
+    const matched = ((target == null ? void 0 : target.textContent) || "").match(/(\d+)\s*\/\s*(\d+)/);
+    if (matched) return toNumber(matched[1]) - 1;
     return 0;
   }
   function createSite(overrides = {}) {
@@ -281,11 +309,11 @@
         if (!matchesPath(root)) return null;
         const video = rec(root[FIELD.root]);
         if (!video) return null;
-        const parsed = readPages(video, loc().pathname) || readSeason(video, loc().pathname);
+        const currentCid = toNumber(root.cid || video.cid);
+        const parsed = readPages(video, loc().pathname) || readSeason(video, loc().pathname, currentCid, currentBvid());
         if (!parsed) return null;
         const { episodes } = parsed;
         if (episodes.length > LIMITS.maxEpisodes) return null;
-        const currentCid = toNumber(root.cid || video.cid);
         let index = -1;
         if (currentCid) {
           index = episodes.findIndex((ep) => ep.cid > 0 && ep.cid === currentCid);
@@ -319,6 +347,19 @@
       const titleEl = header.querySelector('.title, [class*="title"]');
       const raw = (titleEl ? titleEl.textContent : header.textContent) || "";
       return raw.replace(/[（(]\s*\d+\s*\/\s*\d+\s*[)）]/g, "").replace(/\s+/g, " ").trim().slice(0, LIMITS.maxTitleLength);
+    }
+    function readActiveSection() {
+      try {
+        const slides = Array.from(doc2().querySelectorAll(".video-pod__slide .slide-item, .pod-slide .slide-item"));
+        if (slides.length < 2) return null;
+        const active = slides.find((el) => /(^|\s)active(\s|$)/.test(el.getAttribute("class") || ""));
+        if (!active) return null;
+        const title = (active.getAttribute("title") || active.textContent || "").replace(/\s+/g, " ").trim().slice(0, LIMITS.maxTitleLength);
+        const id = active.getAttribute("data-slide-value") || "";
+        return { title, id };
+      } catch {
+        return null;
+      }
     }
     function readPagesFromDom() {
       const bvid = (loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/) || [])[1];
@@ -358,11 +399,13 @@
           });
           if (!episodes.some((ep) => ep.duration > 0)) continue;
           const index = clamp(readCurrentIndex(doc2(), els, group.header), 0, episodes.length - 1);
+          const section = group.items.indexOf("video-pod") >= 0 ? readActiveSection() : null;
           return {
             episodes,
             currentIndex: index,
-            title: readHeaderTitle(group.header),
-            key: `dom:${loc().pathname}`,
+            title: (section == null ? void 0 : section.title) || readHeaderTitle(group.header),
+            // 多分区合集按分区记正序 / 倒序，切到别的分区才重新算
+            key: (section == null ? void 0 : section.id) ? `dom:season:${section.id}` : `dom:${loc().pathname}`,
             source: "dom"
           };
         }

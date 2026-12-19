@@ -160,6 +160,51 @@ describe('fromState', () => {
     expect(model?.currentIndex).toBe(1);
   });
 
+  it('多分区合集只算当前视频所在的分区，标题用分区名', () => {
+    // 真实案例 BV1psUBznEnY：「爆笑回顾」9 个分区共 160 集，
+    // 当前视频在「恐龙战队」分区（17 集），卡片就该按这 17 集算，而不是整个 160 集。
+    const section = (id: number, title: string, base: number, count: number) => ({
+      id,
+      title,
+      episodes: Array.from({ length: count }, (_, i) => ({
+        cid: base + i,
+        bvid: `BV${id}000000${i}`,
+        title: `${title}${i + 1}`,
+        arc: { duration: 600 + i }
+      }))
+    });
+    const state = {
+      bvid: 'BV200000002',
+      cid: 2002,
+      p: 1,
+      videoData: {
+        bvid: 'BV200000002',
+        cid: 2002,
+        title: '恐龙战队3',
+        pages: [{ cid: 2002, part: '恐龙战队3', duration: 602 }],
+        ugc_season: {
+          id: 3382726,
+          title: '爆笑回顾',
+          sections: [
+            section(100, '游戏王', 1000, 4),
+            section(200, '恐龙战队', 2000, 5),
+            section(300, '虹猫蓝兔系列', 3000, 3)
+          ]
+        }
+      }
+    };
+
+    const site = createSite({ loc: fakeLocation('', '/video/BV200000002/') });
+    const model = site.fromState(state);
+
+    expect(model).not.toBeNull();
+    expect(model?.title).toBe('恐龙战队');
+    expect(model?.key).toBe('season:3382726:200');
+    expect(model?.episodes.length).toBe(5);
+    expect(model?.episodes.map((ep) => ep.duration)).toEqual([600, 601, 602, 603, 604]);
+    expect(model?.currentIndex).toBe(2);
+  });
+
   it('时长缺失过半就判为不可靠，交给 DOM 兜底', () => {
     const site = createSite();
     expect(site.fromState(seasonState([255, 0, 0, 0, 0, 170], 0))).toBeNull();
@@ -324,6 +369,49 @@ describe('fromDom', () => {
     expect(model?.episodes.map((ep) => ep.duration)).toEqual([107, 429, 279]);
     expect(model?.currentIndex).toBe(1);
     expect(model?.episodes[1]?.title).toContain('Docker架构');
+  });
+
+  it('多分区合集：从当前分区标签读标题，并按 active 项定位当前集', () => {
+    const item = (title: string, duration: string, active: boolean): string => `
+      <div class="pod-item video-pod__item simple">
+        <div class="single-p"><div class="simple-base-item${active ? ' active' : ''} normal">
+          <div class="title"><div class="title-txt">${title}</div></div>
+          <div class="stats"><div class="stat-item duration">${duration}</div></div>
+        </div></div>
+      </div>`;
+
+    const html = `<html><body>
+      <div class="video-pod">
+        <div class="video-pod__header"><div class="header-top"><div class="left">
+          <a class="title">爆笑回顾</a><div class="amt">（160/160）</div>
+        </div></div></div>
+        <div class="pod-slide video-pod__slide">
+          <div class="slide-item" data-slide-value="100" title="游戏王">游戏王</div>
+          <div class="slide-item active" data-slide-value="200" title="恐龙战队">恐龙战队</div>
+        </div>
+        <div class="video-pod__body"><div class="video-pod__list section">
+          ${item('恐龙战队1', '10:00', false)}
+          ${item('恐龙战队2', '11:41', true)}
+          ${item('恐龙战队3', '10:02', false)}
+        </div></div>
+      </div>
+    </body></html>`;
+
+    const dom = createDom(html, 'https://www.bilibili.com/video/BV200000002/');
+    const site = createSite({
+      doc: dom.window.document,
+      win: dom.window as unknown as Window,
+      loc: dom.window.location
+    });
+
+    const model = site.fromDom();
+    expect(model?.source).toBe('dom');
+    expect(model?.title).toBe('恐龙战队');
+    expect(model?.key).toBe('dom:season:200');
+    expect(model?.episodes.length).toBe(3);
+    expect(model?.episodes.map((ep) => ep.duration)).toEqual([600, 701, 602]);
+    // 头部的（160/160）是合集总集数，不能当成当前集；当前集看列表里的 active
+    expect(model?.currentIndex).toBe(1);
   });
 });
 

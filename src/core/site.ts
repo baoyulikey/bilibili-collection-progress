@@ -193,22 +193,27 @@ function parseStateText(source: string | null | undefined): RawState {
 /** 合集 / 多 P 的 episodes 摊平成统一数组 */
 function readSeason(
   video: Rec,
-  fallbackKey: string
+  fallbackKey: string,
+  currentCid = 0,
+  currentBvid = ''
 ): { episodes: ProgressModel['episodes']; key: string; title: string } | null {
   const season = rec(video[FIELD.season]);
   const sections = list(season?.[FIELD.sections]);
   if (!season || !sections.length) return null;
 
-  const episodes: ProgressModel['episodes'] = [];
-
-  for (const rawSection of sections) {
-    const items = list(rec(rawSection)?.[FIELD.episodes]);
-    if (!items.length) continue;
+  // 合集可以再分成若干分区（B 站叫「分区」，比如「爆笑回顾」下分游戏王 / 恐龙战队…）。
+  // 每个分区各自是一份进度，不能把整个 160 集的合集加在一起算 —— 用户只看当前这一栏。
+  const parsedSections = sections.map((rawSection, index) => {
+    const section = rec(rawSection) ?? {};
+    const items = list(section[FIELD.episodes]);
+    const rawItems: Rec[] = [];
+    const episodes: ProgressModel['episodes'] = [];
 
     for (const rawItem of items) {
       const item = rec(rawItem) ?? {};
       const arc = rec(item[FIELD.arc]) ?? {};
       const page = rec(item.page);
+      rawItems.push(item);
 
       episodes.push({
         cid: toNumber(item.cid),
@@ -216,14 +221,46 @@ function readSeason(
         title: text(item.title || arc.title).slice(0, LIMITS.maxTitleLength)
       });
     }
+
+    const rawId = section.id;
+    return {
+      id: rawId === undefined || rawId === null ? String(index + 1) : String(rawId),
+      title: text(section.title).trim(),
+      episodes,
+      rawItems
+    };
+  }).filter((section) => section.episodes.length > 0);
+
+  const first = parsedSections[0];
+  if (!first) return null;
+
+  // 只有一个分区时不用挑（老结构，整份就是这一栏）；多个分区就找当前视频所在的那个
+  const multiSection = parsedSections.length > 1;
+  let target = first;
+  if (multiSection) {
+    const found = parsedSections.find((section) =>
+      section.rawItems.some((item) => {
+        const itemCid = toNumber(item.cid) || toNumber(rec(item.page)?.cid);
+        if (currentCid > 0 && itemCid === currentCid) return true;
+        const itemBvid = text(item.bvid);
+        return !!currentBvid && !!itemBvid && itemBvid === currentBvid;
+      })
+    );
+    // 多分区却认不出当前视频在哪一区：宁可交给 DOM 兜底，也不要把所有分区混在一起算
+    if (!found) return null;
+    target = found;
   }
 
-  if (episodes.length < LIMITS.minEpisodes) return null;
+  if (target.episodes.length < LIMITS.minEpisodes) return null;
+
+  const seasonId = String(season.id || video.bvid || fallbackKey);
+  const seasonTitle = text(season.title).trim();
   return {
-    episodes,
-    key: `season:${String(season.id || video.bvid || fallbackKey)}`,
-    // 合集标题是用户认得的名字；实在没有就看第一个分区名（B 站有些合集只有一个「正片」）
-    title: (text(season.title) || text(rec(sections[0])?.title)).trim()
+    episodes: target.episodes,
+    // 顺序选择也按分区记：同一合集下不同分区可以各自正序 / 倒序
+    key: multiSection ? `season:${seasonId}:${target.id}` : `season:${seasonId}`,
+    // 多分区显示当前分区名（如「恐龙战队」）；单分区仍用合集标题，没有才退到分区名
+    title: multiSection ? (target.title || seasonTitle) : (seasonTitle || target.title)
   };
 }
 
@@ -269,14 +306,8 @@ function readEpisodeDuration(el: Element): number {
   return matched ? parseDuration(matched[1] ?? '') : 0;
 }
 
-/** 当前集序号：优先读标题里的「（3/25）」，其次找 active 类名，最后默认第 1 集 */
+/** 当前集序号：先找 active 类名（列表项或内部卡片），读不到才看标题里的「（3/25）」计数 */
 function readCurrentIndex(doc: Document, els: Element[], headerSelector: string): number {
-  const header = doc.querySelector(headerSelector);
-  const amountEl = header?.querySelector(AMOUNT_SELECTOR);
-  const target = amountEl || header;
-  const matched = (target?.textContent || '').match(/(\d+)\s*\/\s*(\d+)/);
-  if (matched) return toNumber(matched[1]) - 1;
-
   for (let i = 0; i < els.length; i++) {
     const el = els[i];
     if (!el) continue;
@@ -287,6 +318,15 @@ function readCurrentIndex(doc: Document, els: Element[], headerSelector: string)
       return i;
     }
   }
+
+  // 合集头部的计数可能是「已更/总数」（如（160/160）），不一定是当前第几集，
+  // 所以只当兜底；老结构没有 active 标记时还是靠它。
+  const header = doc.querySelector(headerSelector);
+  const amountEl = header?.querySelector(AMOUNT_SELECTOR);
+  const target = amountEl || header;
+  const matched = (target?.textContent || '').match(/(\d+)\s*\/\s*(\d+)/);
+  if (matched) return toNumber(matched[1]) - 1;
+
   return 0;
 }
 
@@ -385,14 +425,15 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
       // 「AI应用&智能体」大合集里。看这门课的人要的是「这门课 25 讲看到哪」，
       // 而不是 46 个不同课程合计 1000 多小时的进度 —— 后者既算不对也毫无意义。
       // 单 P 视频（pages 只有 1 项）readPages 直接返回 null，自然落回合集分支。
-      const parsed = readPages(video, loc().pathname) || readSeason(video, loc().pathname);
+      const currentCid = toNumber(root.cid || video.cid);
+      const parsed = readPages(video, loc().pathname) ||
+        readSeason(video, loc().pathname, currentCid, currentBvid());
       if (!parsed) return null;
 
       const { episodes } = parsed;
       if (episodes.length > LIMITS.maxEpisodes) return null;   // 结构变了，别硬算
 
       // 当前集：优先用 cid 精确匹配
-      const currentCid = toNumber(root.cid || video.cid);
       let index = -1;
       if (currentCid) {
         index = episodes.findIndex((ep) => ep.cid > 0 && ep.cid === currentCid);
@@ -449,6 +490,27 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
     return raw.replace(/[（(]\s*\d+\s*\/\s*\d+\s*[)）]/g, '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxTitleLength);
   }
 
+  /**
+   * 多分区合集：页面上方有一排分区标签（.slide-item），当前分区带 active。
+   * 状态拿不到时靠它知道用户现在看的是哪一栏（如「恐龙战队」，而不是整个「爆笑回顾」）。
+   */
+  function readActiveSection(): { title: string; id: string } | null {
+    try {
+      const slides = Array.from(doc().querySelectorAll('.video-pod__slide .slide-item, .pod-slide .slide-item'));
+      if (slides.length < 2) return null;
+
+      const active = slides.find((el) => /(^|\s)active(\s|$)/.test(el.getAttribute('class') || ''));
+      if (!active) return null;
+
+      const title = (active.getAttribute('title') || active.textContent || '')
+        .replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxTitleLength);
+      const id = active.getAttribute('data-slide-value') || '';
+      return { title, id };
+    } catch {
+      return null;
+    }
+  }
+
   function readPagesFromDom(): ProgressModel | null {
     const bvid = (loc().pathname.match(/\/video\/(BV[0-9A-Za-z]+)/) || [])[1];
     if (!bvid) return null;
@@ -500,11 +562,13 @@ export function createSite(overrides: Partial<SiteEnv> = {}): Site {
         if (!episodes.some((ep) => ep.duration > 0)) continue;
 
         const index = clamp(readCurrentIndex(doc(), els, group.header), 0, episodes.length - 1);
+        const section = group.items.indexOf('video-pod') >= 0 ? readActiveSection() : null;
         return {
           episodes,
           currentIndex: index,
-          title: readHeaderTitle(group.header),
-          key: `dom:${loc().pathname}`,
+          title: section?.title || readHeaderTitle(group.header),
+          // 多分区合集按分区记正序 / 倒序，切到别的分区才重新算
+          key: section?.id ? `dom:season:${section.id}` : `dom:${loc().pathname}`,
           source: 'dom'
         };
       }

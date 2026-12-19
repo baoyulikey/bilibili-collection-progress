@@ -199,6 +199,14 @@ window.__INITIAL_STATE__ = {
 按 25 P 算才对；按外层合集会把 46 个互不相关的课程加起来（1000 多小时）。
 单 P 视频没有分 P，自然落回合集。
 
+**多分区合集只算当前视频所在的分区**（真实案例 BV1psUBznEnY）：
+`ugc_season` 可以再分若干 `sections`（「爆笑回顾」下分游戏王 / 恐龙战队等 9 个分区、共 160 集）。
+看恐龙战队时只算恐龙战队那 17 集，标题也用分区名；顺序记忆的 key 是
+`season:<合集id>:<分区id>`。状态路径按当前 cid / bvid 找分区；DOM 路径上方有一排分区标签
+`.video-pod__slide .slide-item`（当前项带 `active`、`data-slide-value` 是分区 id），
+列表 `.video-pod__list` 本身只渲染当前分区的条目。合集头部的「（160/160）」是合集总集数，
+当前集要看条目内部的 `active`（`.simple-base-item.active`），头部计数只作兜底。
+
 `site.ts` 里还列了几套备选选择器（`.video-section-list`、`.list-box`、`.cur-list`），
 命中任意一套即可工作。所有选择器、状态字段名、夜间模式类名都只出现在 `site.ts` ——
 **B 站改版时只需要改这一个文件**，`collect / progress / Card.vue / view-model` 一行都不用动。
@@ -218,7 +226,9 @@ window.__INITIAL_STATE__ = {
   `window.__INITIAL_STATE__` 不会更新。`readState()` / `fromState()` 会用地址栏的 BV 号核对状态里的
   `bvid`，对不上就跳过（继续找脚本或交给 DOM 兜底）；多 P 的当前集以地址栏 `?p=` 为准。
   换页后的 10 个 tick 内主循环还会持续重新取数据，等 B 站把新合集渲染完，避免旧 DOM 把模型定死。
-- 都不行才走 DOM 兜底：优先读当前视频的 `.page-item.sub` 分 P 列表，没有再看合集列表。
+- 都不行才走 DOM 兜底：优先读当前视频的 `.page-item.sub` 分 P 列表；没有再看合集列表。
+  多分区合集的列表本来就是当前分区的条目，标题从 `.video-pod__slide .slide-item.active`
+  读分区名（如「恐龙战队」），而不是头部的合集名（如「爆笑回顾」）。
 
 不用 `world: "MAIN"` 或注入 `<script>` 桥接：前者要 Chrome 111+（会让 QQ 浏览器等低内核
 直接加载失败），后者会被 CSP 拦，也违反「只插一个宿主」的底线。
